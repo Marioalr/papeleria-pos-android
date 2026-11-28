@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import kotlinx.coroutines.withContext
 import mx.papeleriapos.android.ajustes.PreferenciasEscaner
 import mx.papeleriapos.android.camara.FichaCamara
@@ -39,6 +40,7 @@ import mx.papeleriapos.android.principal.ModoApp
 import mx.papeleriapos.android.principal.Piso
 import mx.papeleriapos.android.principal.CambioDeSucursal
 import mx.papeleriapos.android.principal.Cobrador
+import mx.papeleriapos.android.cobros.RegistroDeCobros
 import mx.papeleriapos.android.principal.Contador
 import mx.papeleriapos.android.principal.IdDeConteo
 import mx.papeleriapos.android.principal.IdsDeTicket
@@ -140,6 +142,9 @@ class EscanerViewModel(
         )
     }
 
+    /** «Lo que cobré»: lo que cobró este celular, por sucursal (el servicio no marca la venta con el celular). */
+    val registroDeCobros: RegistroDeCobros by lazy { RegistroDeCobros(File(app.filesDir, RegistroDeCobros.CARPETA)) }
+
     /** «¿Estás en Sucursal 2? Cambiar», en Cobrar y en «¿A qué caja?». */
     val cambioDeSucursal: CambioDeSucursal by lazy { CambioDeSucursal(Conexion.del(app), viewModelScope) }
 
@@ -153,6 +158,10 @@ class EscanerViewModel(
             guardarUltima = { ultima.edit().putString(deLaSucursal(ULTIMA_CAJA_COBRO, conexion), it).apply() },
             ids = idsDeTicket,
             imprimirDeFabrica = { piso.imprimirTicket.value },
+            anotar = { venta ->
+                // En la sucursal en que se cobró (la caja de este celular en ella), fuera del hilo principal.
+                conexion.estado.value.alta?.caja?.id?.let { caja -> viewModelScope.launch(Dispatchers.IO) { registroDeCobros.anotar(caja, venta) } }
+            },
         )
     }
 

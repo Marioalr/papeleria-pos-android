@@ -1,6 +1,8 @@
 package mx.papeleriapos.android.principal
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -628,6 +630,8 @@ class AccionesMenu(
     val fotos: () -> Unit = {},
     /** «Conteos mandados»: cómo va en la caja cada lista que se mandó. */
     val conteos: () -> Unit = {},
+    /** «Lo que cobré»: el total del día de lo que cobró este celular. */
+    val cobros: () -> Unit = {},
     val conexion: () -> Unit = {},
     val ajustes: () -> Unit = {},
 )
@@ -655,7 +659,8 @@ fun HojaMenu(modo: ModoApp, contadas: Int, version: String, conexion: String, ac
             color = MaterialTheme.colorScheme.surfaceContainer,
             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().testTag("hoja-menu"),
         ) {
-            Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 8.dp)) {
+            // Con la letra grande no caben todas: se desplaza.
+            Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars).verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
                 BarraHoja("Este celular", null, alCerrar)
                 if (modo == ModoApp.CONTEO) {
                     OpcionDelMenu(Icons.Filled.PointOfSale, "Volver a vender", "Lo contado se queda guardado", "menu-vender", acciones.vender)
@@ -666,6 +671,7 @@ fun HojaMenu(modo: ModoApp, contadas: Int, version: String, conexion: String, ac
                         "menu-contar", acciones.contar,
                     )
                 }
+                OpcionDelMenu(Icons.Filled.PointOfSale, "Lo que cobré hoy", "El total del día y cada venta que cobró este celular", "menu-cobros", acciones.cobros)
                 OpcionDelMenu(Icons.AutoMirrored.Filled.ListAlt, "Conteos mandados", "Cómo va en la caja cada lista que mandaste", "menu-conteos", acciones.conteos)
                 if (contadas > 0) {
                     OpcionDelMenu(Icons.Filled.RestartAlt, "Empezar otro conteo", "Vacía lo contado; se puede deshacer", "menu-otro-conteo", acciones.otroConteo)
