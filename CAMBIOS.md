@@ -2,6 +2,23 @@
 
 Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más nueva va arriba.
 
+## 0.5.7 (sin publicar)
+
+**Lo que cobró este celular hoy** (encargo del POS del 2026-11-28, por el dueño: «que la app de celular lleve su propio
+registro […] al menos las del día, para saber cuánto vendió»). El celular sigue sin turno: lo que cobra entra al turno de
+una caja, y el servicio no marca la venta con el celular. Por eso el registro lo lleva la app.
+
+- **Cada cobro que el servicio contestó bien se anota** en el celular, por sucursal: folio, hora, lo cobrado, la forma de
+  pago, en qué caja entró y de quién es ese turno. El mismo Id otra vez (se repitió el envío y el servicio dijo que ya
+  estaba cobrada) no se cuenta dos veces. Lo que no se cobró (un rechazo, o un ticket mandado a una caja) no cuenta.
+- **Este celular › «Lo que cobré hoy»:** el total del día, cuántas ventas, por forma de pago y cada venta. Con el día de la
+  tienda (hora de México), y los días anteriores de la última semana para consultar.
+- **Dice lo que no sabe:** no es el corte; lo cancelado o devuelto después en una caja no se ve aquí, y el efectivo está en
+  el cajón de la caja donde entró cada venta.
+- Se guarda en la memoria de la app (`files/cobros/`): sobrevive a las actualizaciones y nunca sale del celular.
+- El menú «Este celular» se desplaza si con la letra grande no caben todas sus opciones.
+- Pruebas: `RegistroDeCobrosTest` y `CobroTest`.
+
 ## 0.5.6 (sin publicar)
 
 **El conteo se manda a una caja** (dueño, 2026-11-27), con «Mandar un conteo a una caja» del documento del POS (PR 200 de

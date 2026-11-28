@@ -140,6 +140,8 @@ class Cobrador(
     private val ids: IdsDeTicket = IdsDeTicket(),
     /** Ajustes › Al cobrar › «Imprimir ticket»: cómo sale la casilla en cada cobro. */
     private val imprimirDeFabrica: () -> Boolean = { true },
+    /** «Lo que cobré»: cada venta que el servicio contestó bien (también la que ya estaba cobrada: el registro no la repite). */
+    private val anotar: (VentaCobradaDto) -> Unit = {},
 ) {
     private val _estado = MutableStateFlow(EstadoCobro(imprimir = imprimirDeFabrica()))
     val estado: StateFlow<EstadoCobro> = _estado.asStateFlow()
@@ -217,6 +219,7 @@ class Cobrador(
                 val venta = canal.cobrar(solicitud)
                 guardarUltima(caja.id)
                 ids.olvidar()
+                anotar(venta)
                 _estado.update { it.copy(cobrando = false, cobrada = venta, impresion = venta.impresion, errorDeImpresion = null) }
                 alCobrar(venta)
             } catch (ex: CancellationException) {

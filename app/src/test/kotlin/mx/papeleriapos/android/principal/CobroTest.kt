@@ -459,4 +459,23 @@ class CobroTest {
         advanceUntilIdle()
         assertTrue(c.estado.value.otraSucursal)
     }
+
+    // ---- Lo que cobré (0.5.7) ----
+
+    @Test
+    fun `lo cobrado se anota y lo que no se cobro no`() = runTest(hilo) {
+        val anotadas = ArrayList<String>()
+        val canal = Canal(listOf(caja1)).apply { fallaAlCobrar = NoSeMando("No contestó la caja principal.", sinRed = true) }
+        var n = 0
+        val c = Cobrador(canal, this, { null }, {}, IdsDeTicket { "id-${++n}" }, anotar = { anotadas.add(it.id) })
+        c.abrir(ticket(), catalogo)
+        advanceUntilIdle()
+        c.cobrar {}
+        advanceUntilIdle()
+        assertTrue("Sin respuesta no se sabe si se cobró: no se anota", anotadas.isEmpty())
+        canal.fallaAlCobrar = null
+        c.cobrar {}
+        advanceUntilIdle()
+        assertEquals(listOf("id-1"), anotadas)
+    }
 }

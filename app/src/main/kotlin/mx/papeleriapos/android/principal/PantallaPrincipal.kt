@@ -264,6 +264,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
             actualizar = { ir(Destino.ACTUALIZAR) },
             fotos = { ir(Destino.FOTOS) },
             conteos = { ir(Destino.CONTEOS) },
+            cobros = { ir(Destino.COBROS) },
             conexion = { ir(Destino.CONEXION) },
             ajustes = { ir(Destino.AJUSTES) },
         )

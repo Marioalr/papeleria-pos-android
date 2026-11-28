@@ -73,6 +73,7 @@ enum class Destino(val titulo: String, val padre: Destino?) {
     ACTUALIZAR("Actualizar la app", AJUSTES),
     FOTOS("Fotos de productos", AJUSTES),
     CONTEOS("Conteos mandados", AJUSTES),
+    COBROS("Lo que cobré", AJUSTES),
     CONEXION("La conexión", AJUSTES),
     ESCANER("El escáner", AJUSTES),
     SESION("Sesión de prueba", AJUSTES),
@@ -169,6 +170,7 @@ fun AppEscaner(
                         })
                         Destino.ACTUALIZAR -> PantallaActualizar()
                         Destino.FOTOS -> FotosDeProductos(vm)
+                        Destino.COBROS -> LoQueCobre(vm)
                         Destino.CONTEOS -> mx.papeleriapos.android.principal.PantallaConteos(Conexion.del(LocalContext.current.applicationContext))
                         Destino.CONEXION -> PantallaConexion()
                         Destino.ESCANER -> PantallaAjustesEscaner(vm)
@@ -181,6 +183,14 @@ fun AppEscaner(
             }
         }
     }
+}
+
+/** «Lo que cobré»: de la sucursal en uso. */
+@Composable
+private fun LoQueCobre(vm: EscanerViewModel) {
+    val contexto = LocalContext.current.applicationContext
+    val estado by remember(contexto) { Conexion.del(contexto).estado }.collectAsStateWithLifecycle()
+    mx.papeleriapos.android.cobros.PantallaCobros(vm.registroDeCobros, estado.alta?.caja?.id, estado.alta?.caja?.sucursal)
 }
 
 /** «Fotos de productos»: la copia de la caja, lo último escaneado en la venta y las fotos guardadas en el celular. */
