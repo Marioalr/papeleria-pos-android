@@ -248,6 +248,16 @@ class EscaneoRapidoTest {
         idle()
     }
 
+    /** Hasta que se hayan mandado [cuantos] anuncios (con su tiempo de verdad: los productos llegan en otro hilo), o 5 s. */
+    private fun esperarAnuncios(cuantos: Int) {
+        val hasta = System.currentTimeMillis() + 5_000
+        do {
+            dejarQueSalganLosEventos()
+            if (anunciosEnviados().size >= cuantos) return
+            Thread.sleep(20)
+        } while (System.currentTimeMillis() < hasta)
+    }
+
     @Test
     fun `cada lectura se anuncia, tambien el mismo producto otra vez`() {
         val am = app.getSystemService(Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
@@ -264,12 +274,14 @@ class EscaneoRapidoTest {
         val antes = anunciosEnviados().size
         leer(vm, CUADERNO)
         esperarProductos(vm)
-        dejarQueSalganLosEventos()
+        // El anuncio de la primera sale cuando llegan los productos, desde otro hilo: si se lee otra vez antes de que salga,
+        // los dos caen en la misma ventana de 100 ms y Compose manda uno solo (pasó en CI el 2026-11-28).
+        esperarAnuncios(antes + 1)
         // El cliente vuelve a preguntar: el mismo producto, otra vez.
         leer(vm, CUADERNO)
-        dejarQueSalganLosEventos()
+        esperarAnuncios(antes + 2)
         leer(vm, NO_ESTA)
-        dejarQueSalganLosEventos()
+        esperarAnuncios(antes + 3)
         val cuaderno = "Cuaderno profesional cuadro chico 100 hojas, \$46.00"
         assertEquals(listOf(cuaderno, cuaderno, "No está en el catálogo"), anunciosEnviados().drop(antes))
         val anuncio = compose.onNodeWithTag("rapido-anuncio", useUnmergedTree = true).fetchSemanticsNode()

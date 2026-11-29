@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
 import mx.papeleriapos.android.BuildConfig
 import mx.papeleriapos.android.EscanerViewModel
 import mx.papeleriapos.android.actualizar.Actualizador
@@ -136,6 +137,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
     val modo by piso.modo.collectAsStateWithLifecycle()
     val noEsta by piso.noEsta.collectAsStateWithLifecycle()
     val ticket by vm.venta.collectAsStateWithLifecycle()
+    val impresionesTicket by piso.impresiones.collectAsStateWithLifecycle()
     val conteo by vm.conteo.collectAsStateWithLifecycle()
     val catalogo by piso.catalogo.collectAsStateWithLifecycle()
     val hoja by piso.hoja.collectAsStateWithLifecycle()
@@ -158,7 +160,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
     val dePrueba by FuenteDeProductos.dePrueba.collectAsStateWithLifecycle()
     val razonMandar = razonParaMandar(ticket, catalogo, conAlta, dePrueba)
     // Lo que dice «Cobrar» apagado: lo mismo que impide mandarlo (sin alta, los productos de prueba, un código sin producto).
-    val razonCobrar = if (ticket.renglones.isEmpty()) TICKET_VACIO else razonMandar
+    val razonCobrar = if (ticket.renglones.isEmpty() && impresionesTicket.vacio) TICKET_VACIO else razonMandar
     val soloVisor = LocalSoloVisor.current
     LaunchedEffect(soloVisor) { if (!soloVisor) vm.prepararProductos() }
 
@@ -192,11 +194,19 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
     DisposableEffect(piso) { onDispose { piso.alCerrarMenu() } }
 
     // Mientras el dedo está abajo en el botón, ↑ se enciende con lo que había al pulsar, no con lo que se lea a medio gesto.
-    val opciones = opcionesDe(modo, EstadoOpciones(hayProducto = (if (boton.pulsando) productoAlPulsar else deLaTarjeta) != null))
+    val impresionesPorCobrar by vm.elegirImpresiones.cuantas.collectAsStateWithLifecycle()
+    val opciones = opcionesDe(
+        modo,
+        EstadoOpciones(hayProducto = (if (boton.pulsando) productoAlPulsar else deLaTarjeta) != null, conAlta = conAlta, impresiones = impresionesPorCobrar),
+    )
     val colorModo = LocalColoresModo.current.de(modo)
     val accionesBoton = remember(piso) {
         AccionesBotonRapido(
-            alAbrir = piso::alAbrirMenu,
+            alAbrir = { conToque ->
+                piso.alAbrirMenu(conToque)
+                // El número de ↖ «Impresiones», solo al abrir el botón (nunca solo ni cada tanto).
+                if (piso.modo.value == ModoApp.VENTA && Conexion.del(contextoApp).estado.value.alta != null) vm.elegirImpresiones.contar()
+            },
             alCerrar = piso::alCerrarMenu,
             alElegir = { o, conGesto ->
                 piso.alElegir(o.lugar, conGesto)
@@ -207,8 +217,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                         productoAlPulsar = null
                         p?.let(piso::ensenar)
                     }
-                    // Apagada (las impresiones llegan en una entrega posterior): no llega aquí.
-                    Accion.IMPRESIONES -> Unit
+                    Accion.IMPRESIONES -> piso.abrir(Hoja.Impresiones)
                 }
             },
             alRechazar = { o -> o.razonApagada?.let(piso::rechazar) },
@@ -226,11 +235,23 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
             teclearCantidad = { piso.abrir(Hoja.Cantidad(it)) },
             subir = piso::subir,
             comun = { piso.abrir(Hoja.Comun) },
+            impresiones = { piso.abrir(Hoja.Impresiones) },
+            quitarImpresiones = piso::quitarImpresiones,
+        )
+    }
+    val accionesImpresiones = remember(piso, vm) {
+        AccionesImpresiones(
+            cargar = { vm.elegirImpresiones.cargar() },
+            tocar = { vm.elegirImpresiones.tocar(it) },
+            elegirLote = { vm.elegirImpresiones.elegirLote(it) },
+            filtrar = { vm.elegirImpresiones.filtrar(it) },
+            listo = { piso.ponerImpresiones(vm.elegirImpresiones.elegidas()) },
+            miniatura = { vm.elegirImpresiones.miniatura(it) },
         )
     }
     val accionesCobro = remember(piso, vm) {
         AccionesCobro(
-            reintentar = { piso.catalogo.value?.let { c -> vm.cobrador.abrir(vm.venta.value, c) } },
+            reintentar = { piso.catalogo.value?.let { c -> vm.cobrador.abrir(vm.venta.value, c, piso.impresiones.value) } },
             forma = { vm.cobrador.elegirForma(it) },
             recibir = { vm.cobrador.recibir(it) },
             referencia = { vm.cobrador.referencia(it) },
@@ -281,6 +302,8 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
             },
             deshacer = piso::deshacerTicket,
             mandar = { piso.abrir(Hoja.Mandar) },
+            impresiones = { piso.abrir(Hoja.Impresiones) },
+            quitarImpresiones = piso::quitarImpresiones,
         )
     }
     val elegirModo: (ModoApp) -> Unit = remember(vm) { { m -> vm.cambiarModoApp(m) } }
@@ -417,12 +440,14 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                     tapado = tapado,
                     zurdo = zurdo,
                     sinAcceso = sinAcceso,
+                    impresiones = impresionesTicket,
                 )
                 BarraDeAbajo(
                     modo = modo,
                     articulos = ticket.total,
+                    trabajos = impresionesTicket.lista.size,
                     // Mientras los productos se cargan, el total todavía no se sabe.
-                    total = if (catalogo == null && ticket.renglones.isNotEmpty()) "…" else pesos(totalDe(ticket, catalogo)),
+                    total = if (catalogo == null && ticket.renglones.isNotEmpty()) "…" else pesos(totalDe(ticket, catalogo) + impresionesTicket.totalCentavos),
                     razonCobrar = razonCobrar,
                     contadas = conteo.total,
                     zurdo = zurdo,
@@ -522,7 +547,16 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                     Hoja.Buscar -> HojaBuscar(modo, catalogo, piso::buscar, piso::elegirDeBusqueda, huecoArriba = huecoDelAviso) {
                         piso.cerrarHoja()
                     }
-                    Hoja.Ticket -> HojaTicket(ticket, catalogo, accionesTicket, huecoArriba = huecoDelAviso, razonMandar = razonMandar) { piso.cerrarHoja() }
+                    Hoja.Ticket -> HojaTicket(
+                        ticket, catalogo, accionesTicket, huecoArriba = huecoDelAviso, razonMandar = razonMandar,
+                        impresiones = impresionesTicket, conAlta = conAlta,
+                    ) { piso.cerrarHoja() }
+                    Hoja.Impresiones -> {
+                        val estadoImpresiones by vm.elegirImpresiones.estado.collectAsStateWithLifecycle()
+                        // Al abrirse: con las del ticket ya elegidas, y la lista de ahora (nunca sola).
+                        LaunchedEffect(Unit) { vm.elegirImpresiones.abrir(piso.impresiones.value) }
+                        HojaImpresiones(estadoImpresiones, accionesImpresiones) { piso.cerrarHoja() }
+                    }
                     Hoja.Mandar -> {
                         val estadoMandar by vm.mandador.estado.collectAsStateWithLifecycle()
                         HojaMandar(
@@ -531,7 +565,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                             catalogo = catalogo,
                             alCargar = vm.mandador::cargar,
                             alElegir = vm.mandador::elegir,
-                            alMandar = { catalogo?.let { c -> vm.mandador.mandar(ticket, c, piso::mandado) } },
+                            alMandar = { catalogo?.let { c -> vm.mandador.mandar(ticket, c, impresionesTicket, piso::mandado) } },
                             otraSucursal = {
                                 BotonesOtraSucursal(otrasSucursales, cambio) { id -> vm.cambioDeSucursal.cambiar(id, piso.catalogo) { vm.mandador.cargar() } }
                             },
@@ -568,11 +602,11 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                     Hoja.Cobrar -> {
                         val estadoCobro by vm.cobrador.estado.collectAsStateWithLifecycle()
                         // Al abrirse (y al volver de «¿A qué caja?»): lo que costaría y en qué caja entra.
-                        LaunchedEffect(Unit) { piso.catalogo.value?.let { c -> vm.cobrador.abrir(vm.venta.value, c) } }
+                        LaunchedEffect(Unit) { piso.catalogo.value?.let { c -> vm.cobrador.abrir(vm.venta.value, c, piso.impresiones.value) } }
                         HojaCobrar(
                             estadoCobro, accionesCobro,
                             otraSucursal = {
-                                BotonesOtraSucursal(otrasSucursales, cambio) { id -> vm.cambioDeSucursal.cambiar(id, piso.catalogo) { c -> vm.cobrador.abrir(vm.venta.value, c) } }
+                                BotonesOtraSucursal(otrasSucursales, cambio) { id -> vm.cambioDeSucursal.cambiar(id, piso.catalogo) { c -> vm.cobrador.abrir(vm.venta.value, c, piso.impresiones.value) } }
                             },
                         ) { piso.cerrarHoja() }
                         DisposableEffect(Unit) { onDispose { vm.cambioDeSucursal.olvidar() } }
@@ -739,6 +773,8 @@ private fun BarraDeAbajo(
     total: String,
     razonCobrar: String?,
     contadas: Int,
+    /** Los trabajos de impresión del ticket (cuentan aparte de los artículos). */
+    trabajos: Int = 0,
     zurdo: Boolean,
     alCobrar: () -> Unit,
     alTerminarConteo: () -> Unit,
@@ -776,7 +812,7 @@ private fun BarraDeAbajo(
             Text(
                 when {
                     !venta -> "Terminar conteo · ${pzs(contadas)}"
-                    articulos == 0 -> "Cobrar"
+                    articulos == 0 && trabajos == 0 -> "Cobrar"
                     else -> "Cobrar · $total"
                 },
                 style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
@@ -791,9 +827,15 @@ private fun BarraDeAbajo(
                 Text(
                     when {
                         !venta -> "Lo contado se queda guardado en este celular"
-                        articulos == 0 -> "Ticket vacío"
-                        articulos == 1 -> "1 artículo"
-                        else -> "$articulos artículos"
+                        articulos == 0 && trabajos == 0 -> "Ticket vacío"
+                        else -> listOfNotNull(
+                            when (articulos) {
+                                0 -> null
+                                1 -> "1 artículo"
+                                else -> "$articulos artículos"
+                            },
+                            trabajos.takeIf { it > 0 }?.let { "${ImpresionesDelTicket.trabajos(it)} de impresión" },
+                        ).joinToString(" · ")
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = tinta,

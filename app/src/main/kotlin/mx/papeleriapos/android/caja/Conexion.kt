@@ -103,6 +103,18 @@ interface CanalDeContar {
     suspend fun conteosMandados(): List<ConteoMandadoDto>
 }
 
+/** Las impresiones por cobrar (encargo al POS): la lista y sus miniaturas, con la llave del celular. Las pruebas ponen el suyo. */
+interface CanalDeImpresiones {
+    /** null: con [firma] igual a la de ahora, no cambió nada. */
+    suspend fun impresionesPorCobrar(firma: Long? = null): mx.papeleriapos.android.impresiones.ImpresionesDelCelularDto?
+
+    /** Cuántas faltan cobrar (el número del botón); null si no se sabe. Las pruebas que no lo usan no lo ponen. */
+    suspend fun cuantasPorCobrar(): mx.papeleriapos.android.impresiones.CuantasImpresionesDto? = null
+
+    /** La miniatura de [tarjeta] (PNG), o null si no tiene. */
+    suspend fun miniatura(tarjeta: mx.papeleriapos.android.impresiones.TarjetaImpresion): ByteArray?
+}
+
 /** La foto del producto (paso 12): ponerla, quitarla y bajarla, con la llave del celular. Las pruebas ponen el suyo. */
 interface CanalDeFotos {
     /** Manda el JPEG ya achicado; al guardarse, la copia del celular ya dice que ese producto tiene foto. */
@@ -117,7 +129,8 @@ interface CanalDeFotos {
  * No se pudo: el mensaje es para enseñarlo tal cual; [codigo], el del servicio si contestó; [sinRed], si no contestó;
  * [http], el estado con que contestó (404: ese servicio todavía no tiene esa ruta).
  */
-class NoSeMando(mensaje: String, val codigo: String? = null, val sinRed: Boolean = false, val http: Int? = null) : Exception(mensaje)
+/** [cuerpo]: lo que contestó el servicio en un 409, para los que traen más que el mensaje (las impresiones al cobrar). */
+class NoSeMando(mensaje: String, val codigo: String? = null, val sinRed: Boolean = false, val http: Int? = null, val cuerpo: String? = null) : Exception(mensaje)
 
 class Conexion(
     private val almacenAlta: AlmacenAlta,
@@ -133,7 +146,7 @@ class Conexion(
     private val msEntreLatidos: Long = MS_ENTRE_LATIDOS,
     /** Las interfaces de red del celular, para decir la causa cuando no contesta ([Diagnostico]); las pruebas pasan la suya. */
     private val leerRed: () -> EstadoDeRed? = EstadoDeRed::actual,
-) : CanalDeMandar, CanalDeCobrar, CanalDeFotos, CanalDeContar {
+) : CanalDeMandar, CanalDeCobrar, CanalDeFotos, CanalDeContar, CanalDeImpresiones {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val hilo: CoroutineDispatcher = hilo ?: Dispatchers.IO.limitedParallelism(1)
     private val alcance = CoroutineScope(SupervisorJob() + this.hilo)
@@ -555,6 +568,26 @@ class Conexion(
         conLlave("Los conteos no contestaron") { a -> cliente.conteos(a.direccion, a.llave, a.caja.id) }
     }
 
+    // ---- Las impresiones por cobrar ----
+
+    /** Con un POS que todavía no las da al celular (404 sin código), lo dice así. */
+    override suspend fun impresionesPorCobrar(firma: Long?): mx.papeleriapos.android.impresiones.ImpresionesDelCelularDto? = withContext(hilo) {
+        try {
+            conLlave("Las impresiones no contestaron") { a -> cliente.impresiones(a.direccion, a.llave, a.caja.id, firma) }
+        } catch (e: NoSeMando) {
+            if (e.http == 404 && e.codigo == null) throw NoSeMando(POS_SIN_IMPRESIONES, http = 404) else throw e
+        }
+    }
+
+    override suspend fun cuantasPorCobrar(): mx.papeleriapos.android.impresiones.CuantasImpresionesDto? = withContext(hilo) {
+        conLlave("Las impresiones no contestaron") { a -> cliente.cuantasImpresiones(a.direccion, a.llave, a.caja.id) }
+    }
+
+    override suspend fun miniatura(tarjeta: mx.papeleriapos.android.impresiones.TarjetaImpresion): ByteArray? = withContext(hilo) {
+        val ruta = tarjeta.delModulo ?: tarjeta.deControlPrint?.let { "control-print/$it" } ?: return@withContext null
+        conLlave("La miniatura no contestó") { a -> cliente.miniaturaDeImpresion(a.direccion, a.llave, a.caja.id, ruta) }
+    }
+
     // ---- La foto del producto ----
 
     override suspend fun ponerFoto(varianteId: String, jpeg: ByteArray): FotoGuardadaDto = withContext(hilo) {
@@ -615,7 +648,7 @@ class Conexion(
                 sinLlave(a, gen)
                 throw NoSeMando("La caja principal ya no reconoce este celular: revisa Ajustes › La conexión.", e.codigo)
             }
-            throw NoSeMando(e.message ?: "La caja principal no lo aceptó.", e.codigo, http = e.http)
+            throw NoSeMando(e.message ?: "La caja principal no lo aceptó.", e.codigo, http = e.http, cuerpo = e.cuerpo)
         } catch (e: IOException) {
             if (gen == generacion) sinComprobar = true
             throw noContesto(a, que, e)
@@ -730,6 +763,8 @@ class Conexion(
                 // Pruebas en la JVM pura.
             }
         }
+
+        const val POS_SIN_IMPRESIONES = "Esta caja principal todavía no le da las impresiones al celular: agrégalas en la caja con F2."
 
         const val SIN_ALTA_PARA_MANDAR = "Este celular no está dado de alta: dalo de alta en Ajustes › La conexión."
         const val SIN_ACCESO = "Este celular ya no tiene acceso: la caja le quitó la llave. Para volver a usarlo, se da de alta otra vez."

@@ -23,6 +23,7 @@ import mx.papeleriapos.android.catalogo.CatalogoDeProductos
 import mx.papeleriapos.android.catalogo.Escala
 import mx.papeleriapos.android.catalogo.Producto
 import mx.papeleriapos.android.lista.ListaLecturas
+import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
 import mx.papeleriapos.escaner.nucleo.Simbologia
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -307,7 +308,7 @@ class CobroTest {
         var n = 0
         val ids = IdsDeTicket { "id-${++n}" }
         val renglones = renglonesParaMandar(ticket(), catalogo)
-        val alMandar = ids.de(renglones)
+        val alMandar = ids.de(LoQueLleva.de(renglones, ImpresionesDelTicket.NINGUNA))
         val canal = Canal(listOf(caja1))
         val c = Cobrador(canal, this, { null }, {}, ids)
         c.abrir(ticket(), catalogo)
@@ -316,7 +317,7 @@ class CobroTest {
         advanceUntilIdle()
         assertEquals(alMandar, canal.cobradas.single().id)
         // Ya cobrado, el siguiente ticket (aunque traiga lo mismo) es otro.
-        assertEquals("id-2", ids.de(renglones))
+        assertEquals("id-2", ids.de(LoQueLleva.de(renglones, ImpresionesDelTicket.NINGUNA)))
     }
 
     // ---- Imprimir el ticket ----

@@ -22,6 +22,10 @@ import mx.papeleriapos.android.caja.SolicitudCotizar
 import mx.papeleriapos.android.caja.VentaCobradaDto
 import mx.papeleriapos.android.catalogo.CatalogoDeProductos
 import mx.papeleriapos.android.lista.ListaLecturas
+import mx.papeleriapos.android.caja.JsonDelPos
+import mx.papeleriapos.android.impresiones.ControlPrintAlCobrarDto
+import mx.papeleriapos.android.impresiones.ImpresionesAlCobrarDto
+import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
 
 /*
  * Cobrar en el celular (0.5.1; docs/celular-como-caja.md del POS, paso 10). El dueño lo decidió el 2026-11-22: la app es de
@@ -72,6 +76,8 @@ data class EstadoCobro(
     /** El total con la copia del celular, mientras contesta la cotización. */
     val totalLocal: Long = 0,
     val articulos: Int = 0,
+    /** Los trabajos de impresión del ticket. */
+    val trabajos: Int = 0,
     /** Lo que costaría según el servicio; null mientras no contesta (y entonces no se cobra). */
     val cotizacion: CotizacionDto? = null,
     /** Las cajas de la sucursal; null mientras se piden. */
@@ -142,41 +148,63 @@ class Cobrador(
     private val imprimirDeFabrica: () -> Boolean = { true },
     /** «Lo que cobré»: cada venta que el servicio contestó bien (también la que ya estaba cobrada: el registro no la repite). */
     private val anotar: (VentaCobradaDto) -> Unit = {},
+    /**
+     * El cobro no pasó por una impresión (409: ya se cobró en otro ticket, o cambió su precio en Control Print): el ticket
+     * se queda con estas. La pantalla las pone en su ticket.
+     */
+    private val ajustarImpresiones: (ImpresionesDelTicket) -> Unit = {},
 ) {
     private val _estado = MutableStateFlow(EstadoCobro(imprimir = imprimirDeFabrica()))
     val estado: StateFlow<EstadoCobro> = _estado.asStateFlow()
 
     private var trabajo: Job? = null
     private var renglones: List<RenglonMandado> = emptyList()
+    private var impresiones: ImpresionesDelTicket = ImpresionesDelTicket.NINGUNA
+    private val lleva: LoQueLleva get() = LoQueLleva.de(renglones, impresiones)
+
+    /** Lo que se cotiza: con el Id del ticket, F2 enseña sus impresiones «en el ticket de» este celular. */
+    private fun cotizacion(): SolicitudCotizar =
+        SolicitudCotizar(renglones, id = ids.de(lleva), impresiones = impresiones.delModulo, impresionesControlPrint = impresiones.controlPrint)
 
     /** Al abrir la hoja (y con «Volver a intentar»): en qué caja puede entrar y lo que costaría. */
-    fun abrir(ticket: ListaLecturas, catalogo: CatalogoDeProductos) {
+    fun abrir(ticket: ListaLecturas, catalogo: CatalogoDeProductos, impresiones: ImpresionesDelTicket = ImpresionesDelTicket.NINGUNA) {
         trabajo?.cancel()
         renglones = renglonesParaMandar(ticket, catalogo)
+        this.impresiones = impresiones
         val antes = _estado.value
         _estado.value = EstadoCobro(
-            totalLocal = totalDe(ticket, catalogo),
+            totalLocal = totalDe(ticket, catalogo) + impresiones.totalCentavos,
             articulos = ticket.total,
+            trabajos = impresiones.lista.size,
             // Lo elegido se conserva al volver a intentar: no se le pregunta otra vez cómo paga.
             forma = antes.forma.takeIf { antes.cobrada == null } ?: FormaDePago.EFECTIVO,
             elegida = antes.elegida ?: ultima(),
             // Otro ticket: como diga Ajustes. El mismo, al volver a intentar: como se dejó.
             imprimir = if (antes.cobrada == null && antes.error != null) antes.imprimir else imprimirDeFabrica(),
         )
-        val pedido = renglones
+        val pedido = lleva
+        val solicitud = cotizacion()
         trabajo = alcance.launch {
             try {
                 // Una tras otra: la primera llamada con la llave hace que la dirección pruebe quién es (Conexion), y dos a la
                 // vez se estorbaban en esa comprobación (visto en el emulador: «No se encontró la caja principal»).
                 val lista = canal.cajasParaMandar()
-                val c = canal.cotizar(SolicitudCotizar(pedido))
+                // Una impresión del ticket ya se cobró en otro (409 también al cotizar): sale del ticket y se cotiza sin ella.
+                var avisoDeImpresiones: String? = null
+                val c = try {
+                    canal.cotizar(solicitud)
+                } catch (ex: NoSeMando) {
+                    avisoDeImpresiones = ajusteDeImpresiones(ex) ?: throw ex
+                    canal.cotizar(cotizacion())
+                }
                 _estado.update { e ->
                     val conTurno = lista.filter { it.turnoAbierto }
                     e.copy(
                         cotizacion = c,
                         cajas = lista,
                         elegida = conTurno.firstOrNull { it.id.equals(e.elegida, ignoreCase = true) }?.id ?: conTurno.singleOrNull()?.id,
-                        error = if (conTurno.isEmpty()) SIN_TURNO_PARA_COBRAR else null,
+                        error = if (conTurno.isEmpty()) SIN_TURNO_PARA_COBRAR else avisoDeImpresiones,
+                        totalLocal = c.totalCentavos,
                     )
                 }
             } catch (e: CancellationException) {
@@ -212,7 +240,11 @@ class Cobrador(
             FormaDePago.TARJETA -> CobroPedido(e.forma.numero, e.total, e.referencia.trim().ifEmpty { null })
             FormaDePago.TRANSFERENCIA -> CobroPedido(e.forma.numero, e.total)
         }
-        val solicitud = SolicitudCobrar(ids.de(renglones), renglones, listOf(cobro), caja = caja.id, totalVisto = e.total, imprimir = e.pideTicket)
+        val pedido = lleva
+        val solicitud = SolicitudCobrar(
+            ids.de(pedido), renglones, listOf(cobro), caja = caja.id, totalVisto = e.total, imprimir = e.pideTicket,
+            impresiones = impresiones.delModulo, impresionesControlPrint = impresiones.controlPrint,
+        )
         _estado.update { it.copy(cobrando = true, error = null) }
         trabajo = alcance.launch {
             try {
@@ -226,9 +258,10 @@ class Cobrador(
                 throw ex
             } catch (ex: NoSeMando) {
                 if (ex.sinRed) ids.quedoSinRespuesta(solicitud.id)
-                _estado.update { it.copy(cobrando = false, error = mensajeDe(ex), otraSucursal = false) }
-                // El total del servicio es otro (cambió un precio o una promoción): se vuelve a cotizar para enseñarlo.
-                if (ex.codigo == "total-distinto") recotizar()
+                val ajuste = ajusteDeImpresiones(ex)
+                _estado.update { it.copy(cobrando = false, error = ajuste ?: mensajeDe(ex), otraSucursal = false) }
+                // El total del servicio es otro (cambió un precio, una promoción o una impresión): se vuelve a cotizar.
+                if (ex.codigo == "total-distinto" || ajuste != null) recotizar()
             }
         }
     }
@@ -254,10 +287,56 @@ class Cobrador(
         }
     }
 
+    /**
+     * El 409 de las impresiones (paso 13): no se cobró nada. Quita del ticket las que dice y pone los precios de ahora de
+     * Control Print; el ticket sigue con el mismo Id. Devuelve lo que se dice, o null si el error es otro.
+     */
+    private fun ajusteDeImpresiones(ex: NoSeMando): String? {
+        val antes = impresiones
+        val (ahora, mensaje) = when (ex.codigo) {
+            CODIGO_IMPRESIONES -> {
+                val r = leer(ex.cuerpo, ImpresionesAlCobrarDto.serializer()) ?: ImpresionesAlCobrarDto(ex.message.orEmpty())
+                antes.ajustar(quitarDelModulo = r.quitar) to r.mensaje
+            }
+            CODIGO_CONTROL_PRINT -> {
+                val r = leer(ex.cuerpo, ControlPrintAlCobrarDto.serializer()) ?: ControlPrintAlCobrarDto(ex.message.orEmpty())
+                antes.ajustar(quitarDeControlPrint = r.quitar, precios = r.precios) to r.mensaje
+            }
+            else -> return null
+        }
+        val quitadas = antes.lista.size - ahora.lista.size
+        val cambiaron = ahora.lista.count { i -> antes.lista.any { it.clave == i.clave && it.precioCentavos != i.precioCentavos } }
+        ids.seguirCon(LoQueLleva.de(renglones, antes), LoQueLleva.de(renglones, ahora))
+        impresiones = ahora
+        ajustarImpresiones(ahora)
+        _estado.update { it.copy(trabajos = ahora.lista.size) }
+        val que = listOfNotNull(
+            when (quitadas) {
+                0 -> null
+                1 -> "Se quitó 1 impresión del ticket"
+                else -> "Se quitaron $quitadas impresiones del ticket"
+            },
+            when (cambiaron) {
+                0 -> null
+                1 -> "1 impresión tiene otro precio"
+                else -> "$cambiaron impresiones tienen otro precio"
+            },
+        ).joinToString(" y ")
+        val base = mensaje.ifBlank { ex.message.orEmpty() }.trim()
+        return listOf(base, if (que.isEmpty()) "Revisa el total y vuelve a cobrar." else "$que: revisa el total y vuelve a cobrar.")
+            .filter { it.isNotEmpty() }.joinToString(" ")
+    }
+
+    private fun <T> leer(texto: String?, serializador: kotlinx.serialization.KSerializer<T>): T? = try {
+        texto?.let { JsonDelPos.decodeFromString(serializador, it) }
+    } catch (e: Exception) {
+        null
+    }
+
     private suspend fun recotizar() {
         try {
-            val c = canal.cotizar(SolicitudCotizar(renglones))
-            _estado.update { it.copy(cotizacion = c, recibidoCentavos = null) }
+            val c = canal.cotizar(cotizacion())
+            _estado.update { it.copy(cotizacion = c, recibidoCentavos = null, totalLocal = c.totalCentavos) }
         } catch (e: NoSeMando) {
             // El aviso del total distinto ya está a la vista; con «Volver a intentar» se cotiza otra vez.
         }
@@ -271,6 +350,9 @@ class Cobrador(
     }
 
     companion object {
+        const val CODIGO_IMPRESIONES = "impresiones"
+        const val CODIGO_CONTROL_PRINT = "control-print"
+
         /** «Efectivo», «Tarjeta» o «Transferencia por verificar», como lo dice «Cobrado». */
         fun comoPago(venta: VentaCobradaDto): String = venta.cobros.mapNotNull { c ->
             when (FormaDePago.deNumero(c.forma)) {

@@ -1,5 +1,6 @@
 package mx.papeleriapos.android.principal
 
+import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -96,6 +97,9 @@ class AccionesPanel(
     val subir: (Long) -> Unit = {},
     /** El precio a mano de lo que no está en el catálogo. */
     val comun: () -> Unit = {},
+    /** Tocar el renglón de las impresiones: su hoja, con esas ya elegidas. */
+    val impresiones: () -> Unit = {},
+    val quitarImpresiones: () -> Unit = {},
 )
 
 /**
@@ -119,6 +123,8 @@ fun ContenidoPanel(
     sinAcceso: Boolean = false,
     /** Una hoja tapa el panel: la tarjeta no le quita el «atrás» desde la orilla a la hoja de encima. */
     tapado: Boolean = false,
+    /** Las impresiones del ticket: en la venta, su renglón va arriba de los productos de antes. */
+    impresiones: ImpresionesDelTicket = ImpresionesDelTicket.NINGUNA,
 ) {
     val color = LocalColoresModo.current.de(modo)
     val venta = modo == ModoApp.VENTA
@@ -148,10 +154,12 @@ fun ContenidoPanel(
         }
         // Lo último va fijo arriba, en la tarjeta, y lo de antes abajo. Con «no está» a la vista, todo el ticket va abajo.
         val resto = if (noEsta != null) lista.renglones else lista.renglones.drop(1)
-        if (resto.isEmpty()) return@Column
+        val conImpresiones = venta && !impresiones.vacio
+        if (resto.isEmpty() && !conImpresiones) return@Column
         val estado = rememberLazyListState()
         LaunchedEffect(actual?.id, actual?.cantidad) { estado.scrollToItem(0) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag(if (venta) "renglones-ticket" else "renglones-conteo"), state = estado) {
+            if (conImpresiones) item(key = "impresiones") { RenglonDeImpresiones(impresiones, acciones.impresiones, acciones.quitarImpresiones) }
             items(resto, key = { it.id }) { r -> RenglonCorto(r, catalogo?.de(r), cargando, venta) { acciones.subir(r.id) } }
         }
     }

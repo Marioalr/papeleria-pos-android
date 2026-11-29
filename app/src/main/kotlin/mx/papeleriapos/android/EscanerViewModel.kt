@@ -17,9 +17,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
@@ -36,6 +38,7 @@ import mx.papeleriapos.android.fabrica.crearControlador
 import mx.papeleriapos.android.lista.ListaLecturas
 import mx.papeleriapos.android.lista.ListasCompartidas
 import mx.papeleriapos.android.medicion.MonitorDeSesion
+import mx.papeleriapos.android.impresiones.ElegirImpresiones
 import mx.papeleriapos.android.principal.ModoApp
 import mx.papeleriapos.android.principal.Piso
 import mx.papeleriapos.android.principal.CambioDeSucursal
@@ -142,6 +145,12 @@ class EscanerViewModel(
         )
     }
 
+    /** ↖ «Impresiones»: las que faltan cobrar en la sucursal en uso, para llevarlas en el ticket. */
+    val elegirImpresiones: ElegirImpresiones by lazy {
+        val conexion = Conexion.del(app)
+        ElegirImpresiones(conexion, viewModelScope, cajaId = { conexion.estado.value.alta?.caja?.id })
+    }
+
     /** «Lo que cobré»: lo que cobró este celular, por sucursal (el servicio no marca la venta con el celular). */
     val registroDeCobros: RegistroDeCobros by lazy { RegistroDeCobros(File(app.filesDir, RegistroDeCobros.CARPETA)) }
 
@@ -158,6 +167,7 @@ class EscanerViewModel(
             guardarUltima = { ultima.edit().putString(deLaSucursal(ULTIMA_CAJA_COBRO, conexion), it).apply() },
             ids = idsDeTicket,
             imprimirDeFabrica = { piso.imprimirTicket.value },
+            ajustarImpresiones = piso::impresionesAjustadas,
             anotar = { venta ->
                 // En la sucursal en que se cobró (la caja de este celular en ella), fuera del hilo principal.
                 conexion.estado.value.alta?.caja?.id?.let { caja -> viewModelScope.launch(Dispatchers.IO) { registroDeCobros.anotar(caja, venta) } }
@@ -216,6 +226,10 @@ class EscanerViewModel(
         }
         // Cada copia nueva del catálogo (o la herramienta de productos de prueba) llega a la pantalla.
         if (fuente != null) viewModelScope.launch { fuente.filterNotNull().collect { piso.cargarCatalogo(it) } }
+        // En otra sucursal, las impresiones de la de antes salen del ticket (allá no se cobran).
+        if (fuente != null) viewModelScope.launch {
+            Conexion.del(getApplication()).estado.map { it.alta?.caja?.id }.distinctUntilChanged().collect { piso.alCambiarDeSucursal(it) }
+        }
     }
 
     /** Los productos, si todavía no están: para Buscar y Precio antes de la primera lectura. */

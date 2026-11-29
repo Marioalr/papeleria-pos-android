@@ -10,6 +10,7 @@ import mx.papeleriapos.android.botonrapido.VECES_PARA_APRENDER
 import mx.papeleriapos.android.catalogo.CatalogoDeProductos
 import mx.papeleriapos.android.catalogo.Producto
 import mx.papeleriapos.android.catalogo.pesos
+import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
 import mx.papeleriapos.android.lista.ListaLecturas
 import mx.papeleriapos.android.lista.Renglon
 import mx.papeleriapos.escaner.nucleo.Simbologia
@@ -53,6 +54,9 @@ sealed interface Hoja {
 
     /** «Terminar conteo»: «¿A qué caja va el conteo?», o volver a vender con lo contado guardado. */
     data object MandarConteo : Hoja
+
+    /** ↖ «Impresiones»: las que faltan cobrar en la sucursal, para llevarlas en el ticket (con las del ticket ya elegidas). */
+    data object Impresiones : Hoja
 }
 
 /**
@@ -110,6 +114,8 @@ data class Aviso(
     val deshace: Deshace? = null,
     /** Lo que deshace es del conteo, no del ticket. */
     val enConteo: Boolean = false,
+    /** Las impresiones que regresan al ticket con su acción (se quitaron, o se vació el ticket). */
+    val regresaImpresiones: ImpresionesDelTicket? = null,
 )
 
 /** Lo que dura un aviso a la vista; con «Deshacer», el de Material para una acción. */
@@ -163,6 +169,11 @@ class Piso(
     private val _elegidasDeslizando = MutableStateFlow(almacen.leerElegidasDeslizando())
     /** Mientras sea menos de [VECES_PARA_APRENDER], el menú abierto con toques dice «Pulsa y desliza sin soltar». */
     val elegidasDeslizando: StateFlow<Int> = _elegidasDeslizando.asStateFlow()
+
+    private val _impresiones = MutableStateFlow(ImpresionesDelTicket.deTexto(almacen.leerImpresiones()))
+
+    /** Las impresiones que lleva el ticket (paso 13 del POS), aparte de sus renglones; se guardan en el disco. */
+    val impresiones: StateFlow<ImpresionesDelTicket> = _impresiones.asStateFlow()
 
     private val _contadores = MutableStateFlow(almacen.leerContadores())
     val contadores: StateFlow<ContadoresRapido> = _contadores.asStateFlow()
@@ -437,6 +448,7 @@ class Piso(
      */
     fun mandado(texto: String) {
         venta.update { it.vaciar() }
+        guardarImpresiones(ImpresionesDelTicket.NINGUNA)
         _noEsta.value = null
         hojaDeAbajo = null
         cerrarHoja(hizoAlgo = true)
@@ -461,6 +473,7 @@ class Piso(
      */
     fun cobrado() {
         venta.update { it.vaciar() }
+        guardarImpresiones(ImpresionesDelTicket.NINGUNA)
         _noEsta.value = null
         hojaDeAbajo = null
         abiertaPor = null
@@ -476,8 +489,59 @@ class Piso(
             antes = l.renglones
             l.vaciar()
         }
-        if (antes.isEmpty()) return
-        avisar("Ticket vacío: empieza otro", "Deshacer", deshace = Deshace.Vaciado(antes, tras))
+        val impresionesAntes = _impresiones.value
+        guardarImpresiones(ImpresionesDelTicket.NINGUNA)
+        if (antes.isEmpty() && impresionesAntes.vacio) return
+        avisar(
+            "Ticket vacío: empieza otro", "Deshacer",
+            deshace = if (antes.isEmpty()) null else Deshace.Vaciado(antes, tras),
+            regresaImpresiones = impresionesAntes.takeUnless { it.vacio },
+        )
+    }
+
+    // ---- Las impresiones del ticket ----
+
+    /**
+     * Lo elegido en ↖ «Impresiones» (las de la sucursal [ImpresionesDelTicket.cajaId]): reemplaza las del ticket. Se dice con
+     * «Deshacer», que regresa las de antes.
+     */
+    fun ponerImpresiones(nuevas: ImpresionesDelTicket) {
+        val antes = _impresiones.value
+        cerrarHoja(hizoAlgo = true)
+        if (nuevas.lista == antes.lista) return
+        guardarImpresiones(nuevas)
+        val texto = if (nuevas.vacio) "Sin impresiones en el ticket" else
+            "${ImpresionesDelTicket.trabajos(nuevas.lista.size).replaceFirstChar { it.uppercase() }} de impresión en el ticket · ${pesos(nuevas.totalCentavos)}"
+        avisar(texto, "Deshacer", regresaImpresiones = antes)
+    }
+
+    /** Deslizar el renglón de las impresiones (o su bote): salen todas, con «Deshacer». */
+    fun quitarImpresiones() {
+        val antes = _impresiones.value
+        if (antes.vacio) return
+        guardarImpresiones(ImpresionesDelTicket.NINGUNA)
+        val n = antes.lista.size
+        avisar(if (n == 1) "Quitada la impresión del ticket" else "Quitadas las $n impresiones del ticket", "Deshacer", regresaImpresiones = antes)
+    }
+
+    /** El cobro las ajustó (409: una ya se cobró en otro ticket o cambió su precio): el ticket se queda con estas. */
+    fun impresionesAjustadas(ahora: ImpresionesDelTicket) = guardarImpresiones(ahora)
+
+    /**
+     * El celular ya está en otra sucursal ([cajaId], la caja de este celular en ella): las impresiones de la de antes no se
+     * cobran aquí y salen del ticket (los productos se quedan: tienen los mismos códigos).
+     */
+    fun alCambiarDeSucursal(cajaId: String?) {
+        val i = _impresiones.value
+        if (i.vacio || cajaId == null || i.cajaId.equals(cajaId, ignoreCase = true)) return
+        guardarImpresiones(ImpresionesDelTicket.NINGUNA)
+        avisar("Las impresiones eran de la otra sucursal: salieron del ticket.")
+    }
+
+    private fun guardarImpresiones(i: ImpresionesDelTicket) {
+        if (_impresiones.value == i) return
+        _impresiones.value = i
+        almacen.guardarImpresiones(if (i.vacio) null else i.texto())
     }
 
     /**
@@ -519,7 +583,7 @@ class Piso(
     fun abrir(h: Hoja) {
         val actual = _hoja.value
         hojaDeAbajo = when {
-            actual == Hoja.Ticket && (h is Hoja.Cantidad || h == Hoja.Buscar || h == Hoja.Mandar || h == Hoja.Comun) -> actual
+            actual == Hoja.Ticket && (h is Hoja.Cantidad || h == Hoja.Buscar || h == Hoja.Mandar || h == Hoja.Comun || h == Hoja.Impresiones) -> actual
             // «Mejor que lo cobre una caja»: si no se manda, se regresa al cobro.
             actual == Hoja.Cobrar && h == Hoja.Mandar -> actual
             else -> null
@@ -618,8 +682,15 @@ class Piso(
         )
     }
 
-    private fun avisar(texto: String, accion: String? = null, arriba: Boolean = false, deshace: Deshace? = null, enConteo: Boolean = this.enConteo) {
-        val a = Aviso(siguienteAviso++, texto, accion, arriba, deshace = deshace, enConteo = enConteo && deshace != null)
+    private fun avisar(
+        texto: String,
+        accion: String? = null,
+        arriba: Boolean = false,
+        deshace: Deshace? = null,
+        enConteo: Boolean = this.enConteo,
+        regresaImpresiones: ImpresionesDelTicket? = null,
+    ) {
+        val a = Aviso(siguienteAviso++, texto, accion, arriba, deshace = deshace, enConteo = enConteo && deshace != null, regresaImpresiones = regresaImpresiones)
         if (avisosEsperan) avisoEnEspera = a else _aviso.value = a
     }
 
@@ -655,6 +726,7 @@ class Piso(
         val a = _aviso.value ?: return
         if (a.id != id) return
         _aviso.value = null
+        a.regresaImpresiones?.let(::guardarImpresiones)
         val d = a.deshace ?: return
         (if (a.enConteo) conteo else venta).update { d.aplicar(it) }
     }

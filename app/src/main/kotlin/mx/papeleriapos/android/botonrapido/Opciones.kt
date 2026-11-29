@@ -21,11 +21,15 @@ data class OpcionRapida(val lugar: Lugar, val accion: Accion, val nombre: String
 data class EstadoOpciones(
     /** En la venta: la tarjeta tiene un producto, que es lo que enseña ↑. */
     val hayProducto: Boolean = false,
+    /** Este celular tiene alta: ↖ «Impresiones» las pide a la caja principal. */
+    val conAlta: Boolean = false,
+    /** Cuántas faltan cobrar, si se sabe: «Impresiones · 4». */
+    val impresiones: Int? = null,
 )
 
 /**
  * Lo que tiene el botón en [modo]. En la venta: ↑ «Enseñar al cliente» (el producto de la tarjeta, en grande),
- * ↖ «Impresiones» (apagada, en su lugar, para que el gesto se aprenda igual) y ← «Buscar». En Conteo, solo ← «Buscar».
+ * ↖ «Impresiones» (sin alta, apagada en su lugar, para que el gesto se aprenda igual) y ← «Buscar». En Conteo, solo ← «Buscar».
  */
 fun opcionesDe(modo: ModoApp, estado: EstadoOpciones): List<OpcionRapida> = when (modo) {
     ModoApp.VENTA -> listOf(
@@ -33,7 +37,11 @@ fun opcionesDe(modo: ModoApp, estado: EstadoOpciones): List<OpcionRapida> = when
             Lugar.ARRIBA, Accion.ENSENAR, "Enseñar al cliente",
             if (estado.hayProducto) null else "Escanea un producto para enseñarlo.",
         ),
-        OpcionRapida(Lugar.DIAGONAL, Accion.IMPRESIONES, "Impresiones", SIN_CONEXION_IMPRESIONES),
+        OpcionRapida(
+            Lugar.DIAGONAL, Accion.IMPRESIONES,
+            estado.impresiones?.takeIf { it > 0 && estado.conAlta }?.let { "Impresiones · $it" } ?: "Impresiones",
+            if (estado.conAlta) null else SIN_CONEXION_IMPRESIONES,
+        ),
         OpcionRapida(Lugar.LADO, Accion.BUSCAR, "Buscar"),
     )
     ModoApp.CONTEO -> listOf(OpcionRapida(Lugar.LADO, Accion.BUSCAR, "Buscar"))
@@ -42,8 +50,8 @@ fun opcionesDe(modo: ModoApp, estado: EstadoOpciones): List<OpcionRapida> = when
 /** Mandar el ticket a una caja necesita el alta de este celular. */
 const val SIN_CONEXION_MANDAR = "Mandarlo a una caja pide el alta del celular (Ajustes › La conexión)."
 
-/** Las impresiones por cobrar viven en la caja principal (llegan en una entrega posterior). */
-const val SIN_CONEXION_IMPRESIONES = "Las impresiones llegan en una entrega posterior. Mientras, la caja las agrega con F2."
+/** Las impresiones por cobrar viven en la caja principal: se piden con el alta del celular. */
+const val SIN_CONEXION_IMPRESIONES = "Las impresiones piden el alta del celular (Ajustes › La conexión). Mientras, la caja las agrega con F2."
 
 /** La flecha de cada lugar; en zurdo, en espejo (↗ y →). */
 fun flecha(lugar: Lugar, zurdo: Boolean): String = when (lugar) {

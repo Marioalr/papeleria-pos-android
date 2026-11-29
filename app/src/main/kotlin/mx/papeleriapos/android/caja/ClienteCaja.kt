@@ -6,6 +6,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.decodeFromStream
 import mx.papeleriapos.android.copia.Copia
+import mx.papeleriapos.android.impresiones.ImpresionesDelCelularDto
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,7 +16,8 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /** El servicio contestó que no: su mensaje está escrito para enseñarse tal cual; [codigo] dice qué fue (puede venir vacío). */
-class ErrorDelPos(val http: Int, mensaje: String, val codigo: String? = null) : Exception(mensaje) {
+/** [cuerpo]: lo que contestó, para los errores que traen más que el mensaje (el 409 de las impresiones). */
+class ErrorDelPos(val http: Int, mensaje: String, val codigo: String? = null, val cuerpo: String? = null) : Exception(mensaje) {
     /** 401 «caja-sin-alta»: el dueño le quitó la llave a este celular (o la caja principal es otra base). */
     val sinAlta: Boolean get() = http == 401 && codigo == CAJA_SIN_ALTA
 
@@ -100,6 +102,38 @@ class ClienteCaja(private val base: OkHttpClient = clienteBase(), private val ms
     suspend fun conteos(direccion: Direccion, llave: String, cajaId: String): List<ConteoMandadoDto> =
         pedir(direccion, "api/cajas/$cajaId/conteos", llave, msRespuesta)
 
+    // ---- Las impresiones por cobrar (encargo al POS, 2026-11-28) ----
+
+    /**
+     * `GET /api/cajas/{id}/impresiones[?firma=]`: las del módulo de la sucursal y la cola de Control Print, sin costos. null:
+     * con [firma] igual a la de ahora, no cambió nada (204).
+     */
+    suspend fun impresiones(direccion: Direccion, llave: String, cajaId: String, firma: Long? = null): ImpresionesDelCelularDto? {
+        val ruta = "api/cajas/$cajaId/impresiones" + (firma?.let { "?firma=$it" } ?: "")
+        return pedirOVacio(direccion, ruta, llave, msRespuesta)
+    }
+
+    /** `GET /api/cajas/{id}/impresiones/cuantas`: cuántas faltan cobrar, para el número del botón. */
+    suspend fun cuantasImpresiones(direccion: Direccion, llave: String, cajaId: String): mx.papeleriapos.android.impresiones.CuantasImpresionesDto =
+        pedir(direccion, "api/cajas/$cajaId/impresiones/cuantas", llave, msRespuesta)
+
+    /**
+     * La miniatura de una tarjeta (PNG): `…/impresiones/{id}/miniatura` o `…/impresiones/control-print/{n}/miniatura`. null si
+     * no tiene (204 o 404).
+     */
+    suspend fun miniaturaDeImpresion(direccion: Direccion, llave: String, cajaId: String, ruta: String): ByteArray? = withContext(Dispatchers.IO) {
+        val peticion = Request.Builder().url(direccion.url + "api/cajas/$cajaId/impresiones/$ruta/miniatura").header(ENCABEZADO_LLAVE, llave).build()
+        conTiempo(msRespuesta).newCall(peticion).execute().use { respuesta ->
+            if (respuesta.code == 204 || respuesta.code == 404) return@use null
+            if (!respuesta.isSuccessful) throw errorDe(respuesta)
+            val cuerpo = respuesta.body ?: return@use null
+            cuerpo.source().use { fuente ->
+                if (fuente.request(MAXIMO_FOTO + 1)) throw IOException("La miniatura pesa demasiado")
+                fuente.readByteArray()
+            }
+        }
+    }
+
     // ---- La foto del producto (paso 12) ----
 
     /** `PUT /api/fotos/{varianteId}`: el servicio las prepara de una en una y cada una espera su turno hasta 30 s. */
@@ -151,6 +185,24 @@ class ClienteCaja(private val base: OkHttpClient = clienteBase(), private val ms
             }
         }
 
+    /** Un GET que puede contestar 204 (sin cambios): entonces null. */
+    private suspend inline fun <reified T> pedirOVacio(direccion: Direccion, ruta: String, llave: String, msLeer: Long): T? =
+        withContext(Dispatchers.IO) {
+            val peticion = Request.Builder().url(direccion.url + ruta).header(ENCABEZADO_LLAVE, llave).build()
+            conTiempo(msLeer).newCall(peticion).execute().use { respuesta ->
+                if (respuesta.code == 204) return@use null
+                if (!respuesta.isSuccessful) throw errorDe(respuesta)
+                val flujo = respuesta.body?.byteStream() ?: throw IOException("Sin respuesta")
+                try {
+                    JsonDelPos.decodeFromStream<T>(flujo)
+                } catch (e: SerializationException) {
+                    throw IOException("No se entendió lo que contestó el servicio", e)
+                } catch (e: IllegalArgumentException) {
+                    throw IOException("No se entendió lo que contestó el servicio", e)
+                }
+            }
+        }
+
     private fun errorDe(respuesta: Response): ErrorDelPos {
         val texto = try {
             respuesta.body?.string().orEmpty()
@@ -170,7 +222,7 @@ class ClienteCaja(private val base: OkHttpClient = clienteBase(), private val ms
                 else -> "El servicio contestó ${respuesta.code}."
             }
         }
-        return ErrorDelPos(respuesta.code, mensaje, error.codigo?.ifBlank { null })
+        return ErrorDelPos(respuesta.code, mensaje, error.codigo?.ifBlank { null }, texto.takeIf { respuesta.code == 409 })
     }
 
     companion object {
