@@ -49,11 +49,21 @@ class ElegirImpresiones(
     private val canal: CanalDeImpresiones,
     private val alcance: CoroutineScope,
     private val cajaId: () -> String?,
+    private val cronometro: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) {
     private val _estado = MutableStateFlow(EstadoImpresiones())
     val estado: StateFlow<EstadoImpresiones> = _estado.asStateFlow()
 
     private var trabajo: Job? = null
+
+    /** Cuántas faltan cobrar en la sucursal en uso (el número de ↖); null si no se sabe. */
+    private val _cuantas = MutableStateFlow<Int?>(null)
+    val cuantas: StateFlow<Int?> = _cuantas.asStateFlow()
+
+    /** De qué sucursal es [cuantas] y cuándo se preguntó (ms del cronómetro). */
+    private var cuantasDe: String? = null
+    private var preguntadas = Long.MIN_VALUE / 2
+    private var contando: Job? = null
 
     /** La última lista que llegó, de qué sucursal, y su firma. */
     private var ultima: Triple<String?, Long, ImpresionesDelCelularDto>? = null
@@ -63,6 +73,29 @@ class ElegirImpresiones(
 
     private val miniaturas = object : LinkedHashMap<String, ImageBitmap?>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap?>?) = size > MAXIMO_MINIATURAS
+    }
+
+    /**
+     * Al abrir el botón rápido (con un toque o al empezar el gesto): cuántas faltan cobrar, para «Impresiones · 4». Nunca
+     * sola ni periódica; si se preguntó hace menos de [MS_ENTRE_CUENTAS], no se vuelve a preguntar. Sin red, sin número.
+     */
+    fun contar() {
+        val caja = cajaId() ?: run { _cuantas.value = null; return }
+        if (!caja.equals(cuantasDe, ignoreCase = true)) _cuantas.value = null
+        val ahora = cronometro()
+        if (contando?.isActive == true || (caja.equals(cuantasDe, ignoreCase = true) && ahora - preguntadas < MS_ENTRE_CUENTAS)) return
+        preguntadas = ahora
+        contando = alcance.launch {
+            val n = try {
+                canal.cuantasPorCobrar()?.total
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NoSeMando) {
+                null
+            }
+            cuantasDe = caja
+            _cuantas.value = n
+        }
     }
 
     /** Al abrir la hoja: lo del ticket ya elegido (si es de esta sucursal) y la lista de ahora. */
@@ -84,7 +117,12 @@ class ElegirImpresiones(
             try {
                 val r = canal.impresionesPorCobrar(antes?.second) ?: antes?.third ?: throw NoSeMando("La caja principal no mandó la lista.")
                 ultima = Triple(caja, r.firma, r)
-                val tarjetas = conLasDelTicket(Impresiones.tarjetas(r))
+                val deAhora = Impresiones.tarjetas(r)
+                // La lista recién leída también dice cuántas faltan (el número del botón).
+                cuantasDe = caja
+                preguntadas = cronometro()
+                _cuantas.value = deAhora.size
+                val tarjetas = conLasDelTicket(deAhora)
                 val cola = r.controlPrint
                 _estado.update { e ->
                     e.copy(
@@ -158,5 +196,8 @@ class ElegirImpresiones(
     companion object {
         const val YA_NO_ESTA = "Ya no está por cobrar: quítala, o al cobrar la quita la caja principal."
         private const val MAXIMO_MINIATURAS = 80
+
+        /** Abrir el botón dos veces seguidas no pregunta dos veces. */
+        const val MS_ENTRE_CUENTAS = 5_000L
     }
 }

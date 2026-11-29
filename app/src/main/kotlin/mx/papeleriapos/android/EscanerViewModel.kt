@@ -148,7 +148,7 @@ class EscanerViewModel(
     /** ↖ «Impresiones»: las que faltan cobrar en la sucursal en uso, para llevarlas en el ticket. */
     val elegirImpresiones: ElegirImpresiones by lazy {
         val conexion = Conexion.del(app)
-        ElegirImpresiones(conexion, viewModelScope) { conexion.estado.value.alta?.caja?.id }
+        ElegirImpresiones(conexion, viewModelScope, cajaId = { conexion.estado.value.alta?.caja?.id })
     }
 
     /** «Lo que cobré»: lo que cobró este celular, por sucursal (el servicio no marca la venta con el celular). */

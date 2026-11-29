@@ -77,6 +77,9 @@ Además, del encargo: el cobro doble se cerró en el POS, y «No vendida» y «C
 
 - **El 409 llega también al cotizar** (no solo al cobrar): la hoja de cobro quita la impresión, vuelve a cotizar y lo dice.
 - **La que detuvo la impresora sí se cobra en el celular**, completa (el POS lo decidió así en el paso 13): sale con su aviso.
-- **El servicio manda `tipo` y `estado` como número** (0, 1…), aunque el paso 13 los escribe con su nombre: la app lee las dos.
-- **Todavía no:** el número en el botón («Impresiones · 5», con `…/cuantas`) y el aviso de después con `…/estado` (lo que
-  un ticket llevó y se cobró en otro). La prueba contra el servicio ya lee `…/estado`.
+- **El servicio manda `tipo` y `estado` como número** (0, 1…): la app lee las dos formas (el POS ya corrigió su documento).
+- **El número del botón** («Impresiones · 4», con `…/cuantas`) se pide al abrir el botón rápido, no cada tanto; abrirlo otra
+  vez en menos de 5 s no vuelve a preguntar, y la lista recién leída también lo pone al día.
+- **Sin el aviso de después con `…/estado`:** con el cobro doble cerrado en el POS, una impresión ya no se cobra dos veces;
+  si otro ticket se la llevó antes, el 409 al cotizar o al cobrar la quita del ticket y lo dice. La prueba contra el servicio
+  lee `…/estado` para comprobar el folio.

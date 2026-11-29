@@ -23,6 +23,8 @@ data class EstadoOpciones(
     val hayProducto: Boolean = false,
     /** Este celular tiene alta: ↖ «Impresiones» las pide a la caja principal. */
     val conAlta: Boolean = false,
+    /** Cuántas faltan cobrar, si se sabe: «Impresiones · 4». */
+    val impresiones: Int? = null,
 )
 
 /**
@@ -35,7 +37,11 @@ fun opcionesDe(modo: ModoApp, estado: EstadoOpciones): List<OpcionRapida> = when
             Lugar.ARRIBA, Accion.ENSENAR, "Enseñar al cliente",
             if (estado.hayProducto) null else "Escanea un producto para enseñarlo.",
         ),
-        OpcionRapida(Lugar.DIAGONAL, Accion.IMPRESIONES, "Impresiones", if (estado.conAlta) null else SIN_CONEXION_IMPRESIONES),
+        OpcionRapida(
+            Lugar.DIAGONAL, Accion.IMPRESIONES,
+            estado.impresiones?.takeIf { it > 0 && estado.conAlta }?.let { "Impresiones · $it" } ?: "Impresiones",
+            if (estado.conAlta) null else SIN_CONEXION_IMPRESIONES,
+        ),
         OpcionRapida(Lugar.LADO, Accion.BUSCAR, "Buscar"),
     )
     ModoApp.CONTEO -> listOf(OpcionRapida(Lugar.LADO, Accion.BUSCAR, "Buscar"))

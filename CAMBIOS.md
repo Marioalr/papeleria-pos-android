@@ -7,6 +7,8 @@ Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más
 **Las impresiones por cobrar, en el ticket del celular** ([docs/propuesta-impresiones.md](docs/propuesta-impresiones.md);
 paso 13 del documento del POS). Necesita un POS con el paso 13; con uno anterior, la hoja lo dice y la caja las agrega con F2.
 
+- **↖ «Impresiones · 4»**: al abrir el botón rápido se pregunta cuántas faltan cobrar (nunca sola ni cada tanto; abrirlo
+  otra vez enseguida no vuelve a preguntar).
 - **↖ «Impresiones»** del botón rápido (y «Impresiones» en el ticket completo) se enciende con el alta: las del módulo de la
   sucursal y la cola de Control Print, como en F2, sin costos, lo nuevo arriba, en lotes de 2 minutos, **dos tarjetas por
   renglón** con la miniatura de la primera hoja. Las **fichas por PC** salen solo con impresiones de más de una.

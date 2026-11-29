@@ -108,6 +108,9 @@ interface CanalDeImpresiones {
     /** null: con [firma] igual a la de ahora, no cambió nada. */
     suspend fun impresionesPorCobrar(firma: Long? = null): mx.papeleriapos.android.impresiones.ImpresionesDelCelularDto?
 
+    /** Cuántas faltan cobrar (el número del botón); null si no se sabe. Las pruebas que no lo usan no lo ponen. */
+    suspend fun cuantasPorCobrar(): mx.papeleriapos.android.impresiones.CuantasImpresionesDto? = null
+
     /** La miniatura de [tarjeta] (PNG), o null si no tiene. */
     suspend fun miniatura(tarjeta: mx.papeleriapos.android.impresiones.TarjetaImpresion): ByteArray?
 }
@@ -574,6 +577,10 @@ class Conexion(
         } catch (e: NoSeMando) {
             if (e.http == 404 && e.codigo == null) throw NoSeMando(POS_SIN_IMPRESIONES, http = 404) else throw e
         }
+    }
+
+    override suspend fun cuantasPorCobrar(): mx.papeleriapos.android.impresiones.CuantasImpresionesDto? = withContext(hilo) {
+        conLlave("Las impresiones no contestaron") { a -> cliente.cuantasImpresiones(a.direccion, a.llave, a.caja.id) }
     }
 
     override suspend fun miniatura(tarjeta: mx.papeleriapos.android.impresiones.TarjetaImpresion): ByteArray? = withContext(hilo) {

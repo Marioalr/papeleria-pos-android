@@ -91,6 +91,19 @@ data class ImpresionesDelCelularDto(
     val controlPrint: ColaControlPrintDto? = null,
 )
 
+/** `GET /api/cajas/{id}/impresiones/cuantas`: cuántas faltan cobrar, para el número del botón (sin bajar la lista). */
+@Serializable
+data class CuantasImpresionesDto(
+    val deLaSucursal: Int = 0,
+    val deControlPrint: Int = 0,
+    val firma: Long = 0,
+    val controlPrintConfigurado: Boolean = false,
+    val controlPrintContesta: Boolean? = null,
+    val controlPrintAviso: String? = null,
+) {
+    val total: Int get() = deLaSucursal + deControlPrint
+}
+
 /** Una de Control Print en el ticket, con el precio que se leyó de su cola (`ImpresionDeControlPrintSolicitada`). */
 @Serializable
 data class ImpresionDeControlPrintElegida(val id: Long, val precioCentavos: Long)

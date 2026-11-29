@@ -9,6 +9,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.withTimeout
 import mx.papeleriapos.android.catalogo.CatalogoDeProductos
 import mx.papeleriapos.android.copia.AlmacenCopia
@@ -97,6 +100,70 @@ class ImpresionesContraElPosTest {
             // El estado de las dos: cobradas, con su folio.
             println("Estado: " + ClienteCajaCrudo.estado(url, prefs, alta.caja.id, listOf(primera.delModulo!!, segunda.delModulo!!)))
         } finally {
+            alcance.cancel()
+        }
+        Unit
+    }
+    /**
+     * «Mandar a una caja» con impresiones: la prueba hace de la pantalla de venta de la caja ([cajaQueRecibe], con su llave
+     * [llaveDeLaCaja]): pregunta por sus tickets cada medio segundo y confirma lo que recoge. Necesita además `POS_CAJA` y
+     * `POS_LLAVE_CAJA`.
+     */
+    @Test
+    fun `se manda a una caja con sus impresiones y F2 las marca`() = runBlocking {
+        val cajaQueRecibe = System.getenv("POS_CAJA")
+        val llaveDeLaCaja = System.getenv("POS_LLAVE_CAJA")
+        assumeTrue("Sin POS_URL, POS_CAJA y POS_LLAVE_CAJA no corre", url != null && cajaQueRecibe != null && llaveDeLaCaja != null)
+        val d = RedLocal.direccionDe(url!!)!!
+        val app: Context = ApplicationProvider.getApplicationContext()
+        val prefs = app.getSharedPreferences("conexion-mandar-imp-${System.nanoTime()}", Context.MODE_PRIVATE)
+        val c = Conexion(AlmacenAlta(prefs, Cifrador.Transparente), AlmacenCopia(File(app.cacheDir, "copia-mandar-${System.nanoTime()}")), ClienteCaja(), "Prueba JVM", hilo = Dispatchers.Unconfined)
+        val s = c.opcionesDeAlta(d, "dueno", "3333")[0]
+        val alta = c.darDeAlta(d, "dueno", "3333", s.id, "Celular que manda", Conexion.seriePropuesta(s.cajas))
+        val tarjeta = Impresiones.tarjetas(c.impresionesPorCobrar()!!).firstOrNull { it.seElige && it.delModulo != null }
+        assumeTrue("Ya no quedan impresiones por cobrar en esa base", tarjeta != null)
+        tarjeta!!
+
+        // La caja con la venta abierta: recoge lo suyo y confirma.
+        val recogidos = java.util.concurrent.CopyOnWriteArrayList<kotlinx.serialization.json.JsonObject>()
+        val http = okhttp3.OkHttpClient()
+        val base = url.trimEnd('/') + "/api/cajas/$cajaQueRecibe/recibidos"
+        val caja = kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+            while (true) {
+                val texto = http.newCall(okhttp3.Request.Builder().url(base).header(ClienteCaja.ENCABEZADO_LLAVE, llaveDeLaCaja!!).build()).execute().use { it.body?.string().orEmpty() }
+                val tickets = JsonDelPos.parseToJsonElement(texto) as kotlinx.serialization.json.JsonArray
+                if (tickets.isNotEmpty()) {
+                    val ids = tickets.map { (it as kotlinx.serialization.json.JsonObject)["id"].toString() }
+                    recogidos.addAll(tickets.map { it as kotlinx.serialization.json.JsonObject })
+                    val cuerpo = """{"ids":[${ids.joinToString(",")}]}""".toRequestBody("application/json".toMediaType())
+                    http.newCall(okhttp3.Request.Builder().url(base).header(ClienteCaja.ENCABEZADO_LLAVE, llaveDeLaCaja).post(cuerpo).build()).execute().close()
+                }
+                kotlinx.coroutines.delay(500)
+            }
+        }
+        val alcance = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            kotlinx.coroutines.delay(1_200) // Que la caja ya esté escuchando.
+            val mandador = mx.papeleriapos.android.principal.Mandador(c, alcance, { null }, {})
+            mandador.cargar()
+            val cargado = withTimeout(10_000) { mandador.estado.first { it.cajas != null } }
+            println("Cajas: " + cargado.cajas!!.joinToString { "${it.nombre} recibe=${it.recibe}" })
+            mandador.elegir(cajaQueRecibe!!)
+            var texto: String? = null
+            mandador.mandar(ListaLecturas(), CatalogoDeProductos(emptyList()), ImpresionesDelTicket(alta.caja.id, listOf(tarjeta.enTicket()))) { texto = it }
+            // alMandar llega justo después de que «mandando» se apaga: se espera el texto, no otro estado.
+            withTimeout(20_000) { while (texto == null && mandador.estado.value.error == null) kotlinx.coroutines.delay(100) }
+            val fin = mandador.estado.value
+            println("Mandado: $texto ${fin.error ?: ""}")
+            assertNull(fin.error)
+            val recibido = recogidos.single()
+            println("La caja recibió: $recibido")
+            assertTrue(recibido["impresiones"].toString().contains(tarjeta.delModulo!!, ignoreCase = true))
+            assertTrue(texto!!.contains(mx.papeleriapos.android.catalogo.pesos(tarjeta.precioCentavos)))
+            val marcada = Impresiones.tarjetas(c.impresionesPorCobrar()!!).first { it.clave == tarjeta.clave }
+            assertEquals("Celular que manda", marcada.enTicketDe)
+        } finally {
+            caja.cancel()
             alcance.cancel()
         }
         Unit

@@ -113,6 +113,10 @@ class ClienteCaja(private val base: OkHttpClient = clienteBase(), private val ms
         return pedirOVacio(direccion, ruta, llave, msRespuesta)
     }
 
+    /** `GET /api/cajas/{id}/impresiones/cuantas`: cuántas faltan cobrar, para el número del botón. */
+    suspend fun cuantasImpresiones(direccion: Direccion, llave: String, cajaId: String): mx.papeleriapos.android.impresiones.CuantasImpresionesDto =
+        pedir(direccion, "api/cajas/$cajaId/impresiones/cuantas", llave, msRespuesta)
+
     /**
      * La miniatura de una tarjeta (PNG): `…/impresiones/{id}/miniatura` o `…/impresiones/control-print/{n}/miniatura`. null si
      * no tiene (204 o 404).

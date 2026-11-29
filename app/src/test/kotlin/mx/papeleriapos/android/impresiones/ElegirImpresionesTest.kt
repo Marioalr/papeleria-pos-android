@@ -35,12 +35,17 @@ class ElegirImpresionesTest {
             return if (firma == lista.firma) null else lista
         }
         override suspend fun miniatura(tarjeta: TarjetaImpresion): ByteArray? = null
+        var contadas = 0
+        override suspend fun cuantasPorCobrar(): CuantasImpresionesDto {
+            contadas++
+            return CuantasImpresionesDto(deLaSucursal = lista.deLaSucursal.size, deControlPrint = lista.controlPrint?.trabajos?.size ?: 0)
+        }
     }
 
     @Test
     fun `la segunda vez pide con la firma y, sin cambios, usa la lista de antes`() = runTest(StandardTestDispatcher()) {
         val canal = Canal(lista)
-        val e = ElegirImpresiones(canal, this) { "c1" }
+        val e = ElegirImpresiones(canal, this, cajaId = { "c1" }, cronometro = { 0L })
         e.abrir(ImpresionesDelTicket.NINGUNA)
         advanceUntilIdle()
         assertEquals(listOf("m:a", "m:b", "cp:2470"), e.estado.value.tarjetas.map { it.clave })
@@ -53,7 +58,7 @@ class ElegirImpresionesTest {
 
     @Test
     fun `se elige tocando o por lote, lo de revisar hojas no, y sale lo elegido de esta sucursal`() = runTest(StandardTestDispatcher()) {
-        val e = ElegirImpresiones(Canal(lista), this) { "c1" }
+        val e = ElegirImpresiones(Canal(lista), this, cajaId = { "c1" }, cronometro = { 0L })
         e.abrir(ImpresionesDelTicket.NINGUNA)
         advanceUntilIdle()
         val lote = e.estado.value.lotes.first()
@@ -75,7 +80,7 @@ class ElegirImpresionesTest {
 
     @Test
     fun `las del ticket salen elegidas y la que ya no esta se ensena para quitarla`() = runTest(StandardTestDispatcher()) {
-        val e = ElegirImpresiones(Canal(lista), this) { "c1" }
+        val e = ElegirImpresiones(Canal(lista), this, cajaId = { "c1" }, cronometro = { 0L })
         val ticket = ImpresionesDelTicket("c1", listOf(ImpresionEnTicket("m:a", "A.pdf", precioCentavos = 600, delModulo = "A"), ImpresionEnTicket("m:z", "Z.pdf", precioCentavos = 300, delModulo = "Z")))
         e.abrir(ticket)
         advanceUntilIdle()
@@ -88,7 +93,7 @@ class ElegirImpresionesTest {
 
     @Test
     fun `lo de otra sucursal no sale elegido y las fichas por PC filtran`() = runTest(StandardTestDispatcher()) {
-        val e = ElegirImpresiones(Canal(lista), this) { "c-sucursal-2" }
+        val e = ElegirImpresiones(Canal(lista), this, cajaId = { "c-sucursal-2" }, cronometro = { 0L })
         e.abrir(ImpresionesDelTicket("c1", listOf(ImpresionEnTicket("m:a", "A.pdf", delModulo = "A"))))
         advanceUntilIdle()
         assertTrue(e.estado.value.elegidas.isEmpty())
@@ -100,9 +105,32 @@ class ElegirImpresionesTest {
     @Test
     fun `sin red lo dice`() = runTest(StandardTestDispatcher()) {
         val canal = Canal(lista).apply { falla = NoSeMando("No contestó la caja principal.", sinRed = true) }
-        val e = ElegirImpresiones(canal, this) { "c1" }
+        val e = ElegirImpresiones(canal, this, cajaId = { "c1" }, cronometro = { 0L })
         e.abrir(ImpresionesDelTicket.NINGUNA)
         advanceUntilIdle()
         assertEquals("No contestó la caja principal.", e.estado.value.error)
+    }
+
+    @Test
+    fun `el numero del boton se pide al abrirlo, no dos veces seguidas, y la lista lo pone al dia`() = runTest(StandardTestDispatcher()) {
+        val canal = Canal(lista)
+        var ahora = 0L
+        val e = ElegirImpresiones(canal, this, cajaId = { "c1" }, cronometro = { ahora })
+        e.contar()
+        advanceUntilIdle()
+        assertEquals(3, e.cuantas.value)
+        ahora += 1_000
+        e.contar()
+        advanceUntilIdle()
+        assertEquals("Abrir el botón otra vez enseguida no pregunta", 1, canal.contadas)
+        // Se cobró una en la caja: la lista dice 2 y el número la sigue.
+        canal.lista = lista.copy(firma = 8, deLaSucursal = lista.deLaSucursal.take(1))
+        e.abrir(ImpresionesDelTicket.NINGUNA)
+        advanceUntilIdle()
+        assertEquals(2, e.cuantas.value)
+        ahora += ElegirImpresiones.MS_ENTRE_CUENTAS + 1
+        e.contar()
+        advanceUntilIdle()
+        assertEquals(2, canal.contadas)
     }
 }

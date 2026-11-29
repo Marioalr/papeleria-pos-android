@@ -194,11 +194,19 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
     DisposableEffect(piso) { onDispose { piso.alCerrarMenu() } }
 
     // Mientras el dedo está abajo en el botón, ↑ se enciende con lo que había al pulsar, no con lo que se lea a medio gesto.
-    val opciones = opcionesDe(modo, EstadoOpciones(hayProducto = (if (boton.pulsando) productoAlPulsar else deLaTarjeta) != null, conAlta = conAlta))
+    val impresionesPorCobrar by vm.elegirImpresiones.cuantas.collectAsStateWithLifecycle()
+    val opciones = opcionesDe(
+        modo,
+        EstadoOpciones(hayProducto = (if (boton.pulsando) productoAlPulsar else deLaTarjeta) != null, conAlta = conAlta, impresiones = impresionesPorCobrar),
+    )
     val colorModo = LocalColoresModo.current.de(modo)
     val accionesBoton = remember(piso) {
         AccionesBotonRapido(
-            alAbrir = piso::alAbrirMenu,
+            alAbrir = { conToque ->
+                piso.alAbrirMenu(conToque)
+                // El número de ↖ «Impresiones», solo al abrir el botón (nunca solo ni cada tanto).
+                if (piso.modo.value == ModoApp.VENTA && Conexion.del(contextoApp).estado.value.alta != null) vm.elegirImpresiones.contar()
+            },
             alCerrar = piso::alCerrarMenu,
             alElegir = { o, conGesto ->
                 piso.alElegir(o.lugar, conGesto)

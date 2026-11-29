@@ -94,4 +94,14 @@ class OpcionesTest {
         assertEquals(ModoApp.CONTEO, ModoApp.deNombre("CONTEO"))
         assertNull(ModoApp.deNombre("precio"))
     }
+
+    @Test
+    fun `impresiones dice cuantas faltan cobrar, solo con alta y si hay`() {
+        fun nombre(e: EstadoOpciones) = opcionesDe(ModoApp.VENTA, e).single { it.accion == Accion.IMPRESIONES }.nombre
+        assertEquals("Impresiones · 4", nombre(EstadoOpciones(conAlta = true, impresiones = 4)))
+        assertEquals("Impresiones", nombre(EstadoOpciones(conAlta = true, impresiones = 0)))
+        assertEquals("Impresiones", nombre(EstadoOpciones(conAlta = true)))
+        assertEquals("Impresiones", nombre(EstadoOpciones(conAlta = false, impresiones = 4)))
+        assertEquals(null, opcionesDe(ModoApp.VENTA, EstadoOpciones(conAlta = true)).single { it.accion == Accion.IMPRESIONES }.razonApagada)
+    }
 }
