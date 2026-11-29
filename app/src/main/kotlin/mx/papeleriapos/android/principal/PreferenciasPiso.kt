@@ -27,6 +27,11 @@ class PreferenciasPiso(private val prefs: SharedPreferences) : AlmacenPiso {
     override fun leerElegidasDeslizando(): Int = prefs.getInt(ELEGIDAS_DESLIZANDO, 0)
     override fun guardarElegidasDeslizando(veces: Int) = prefs.edit { putInt(ELEGIDAS_DESLIZANDO, veces) }
 
+    override fun leerImpresiones(): String? = prefs.getString(IMPRESIONES, null)
+
+    // commit: lo elegido no se pierde si Android mata el proceso justo después.
+    override fun guardarImpresiones(texto: String?) = prefs.edit(commit = true) { if (texto == null) remove(IMPRESIONES) else putString(IMPRESIONES, texto) }
+
     override fun leerContadores(): ContadoresRapido = ContadoresRapido(
         abiertoConToque = prefs.getInt(ABIERTO_CON_TOQUE, 0),
         conGesto = porLugar(CON_GESTO),
@@ -54,6 +59,7 @@ class PreferenciasPiso(private val prefs: SharedPreferences) : AlmacenPiso {
         const val IMPRIMIR_TICKET = "imprimir_ticket"
         const val PISTAS_VISTAS = "pistas_vistas"
         const val ELEGIDAS_DESLIZANDO = "elegidas_deslizando"
+        const val IMPRESIONES = "impresiones_del_ticket"
         const val ABIERTO_CON_TOQUE = "rapido_abierto_con_toque"
         const val CON_GESTO = "rapido_con_gesto_"
         const val CON_TOQUE = "rapido_con_toque_"

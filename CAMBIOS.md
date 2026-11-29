@@ -2,6 +2,24 @@
 
 Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más nueva va arriba.
 
+## 0.5.8 (sin publicar)
+
+**Las impresiones por cobrar, en el ticket del celular** ([docs/propuesta-impresiones.md](docs/propuesta-impresiones.md);
+paso 13 del documento del POS). Necesita un POS con el paso 13; con uno anterior, la hoja lo dice y la caja las agrega con F2.
+
+- **↖ «Impresiones»** del botón rápido (y «Impresiones» en el ticket completo) se enciende con el alta: las del módulo de la
+  sucursal y la cola de Control Print, como en F2, sin costos, lo nuevo arriba, en lotes de 2 minutos, **dos tarjetas por
+  renglón** con la miniatura de la primera hoja. Las **fichas por PC** salen solo con impresiones de más de una.
+- Se pregunta al abrir y con «Volver a buscar», nunca sola; con la misma firma, el servicio contesta que no cambió.
+- **Se toca la que coincide** (o «Elegir los 2» del lote) y «Agregar al ticket». Lo que F2 no deja cobrar (Revisar hojas)
+  sale apagado con su razón; la que detuvo la impresora se cobra completa («lo que salió» es de F2). La que lleva otro
+  celular dice «📱 En el ticket de…» y se elige igual (decisión del dueño: la marca solo avisa).
+- **En el ticket**, un renglón «Impresiones · 2 trabajos» arriba de los productos: tocarlo abre la hoja con esas elegidas;
+  deslizarlo o su bote las quita, con «Deshacer». El total y «Cobrar» las suman; se guardan con el ticket.
+- **Cobrar y «Mandar a una caja» las llevan.** Si una ya se cobró en otro ticket o cambió su precio en Control Print (409,
+  al cotizar o al cobrar), sale del ticket o toma el precio de ahora, se dice, y se cobra con el mismo Id de la venta.
+- **En otra sucursal** salen del ticket: allá no se cobran.
+
 ## 0.5.7 (sin publicar)
 
 **Lo que cobró este celular hoy** (encargo del POS del 2026-11-28, por el dueño: «que la app de celular lleve su propio

@@ -28,6 +28,10 @@ interface AlmacenPiso {
     fun leerImprimirTicket(): Boolean = true
     fun guardarImprimirTicket(imprimir: Boolean) {}
 
+    /** Las impresiones del ticket ([mx.papeleriapos.android.impresiones.ImpresionesDelTicket] en JSON); null sin ninguna. */
+    fun leerImpresiones(): String? = null
+    fun guardarImpresiones(texto: String?) {}
+
     fun leerContadores(): ContadoresRapido
     fun guardarContadores(contadores: ContadoresRapido)
 }

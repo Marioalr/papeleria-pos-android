@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import mx.papeleriapos.android.botonrapido.SIN_CONEXION_IMPRESIONES
+import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
 import mx.papeleriapos.android.botonrapido.SIN_CONEXION_MANDAR
 import mx.papeleriapos.android.catalogo.ARTICULO_COMUN
 import mx.papeleriapos.android.catalogo.pzs
@@ -371,13 +372,16 @@ class AccionesTicket(
     val deshacer: () -> Unit,
     /** «Mandar a una caja»: abre «¿A qué caja?». */
     val mandar: () -> Unit = {},
+    /** «Impresiones» (y tocar su renglón): la hoja de las impresiones por cobrar. */
+    val impresiones: () -> Unit = {},
+    val quitarImpresiones: () -> Unit = {},
 )
 
 /**
  * El ticket entero (jalar el asidero o tocar el encabezado), como el del prototipo: todos los renglones con − y + e
  * importe, «Buscar» e «Impresiones» abajo de ellos, deshacer arriba, el total, «Mandar a una caja» (el botón principal,
  * en el color del modo) y «Empezar otro ticket». Lo apagado se ve en su lugar, con su razón: «Mandar» sin alta o con
- * un código que la caja no conoce ([razonMandar]); «Impresiones», hasta la entrega 5. Lo que se abre desde aquí (la
+ * un código que la caja no conoce ([razonMandar]); «Impresiones», sin alta; arriba, el renglón de las impresiones del ticket. Lo que se abre desde aquí (la
  * cantidad, Buscar, «¿A qué caja?») regresa aquí al cerrarse.
  *
  * [huecoArriba]: lo que tapa el aviso que sale encima, bajo la barra («Quitado del ticket», «… al ticket»). La lista
@@ -391,12 +395,16 @@ fun HojaTicket(
     acciones: AccionesTicket,
     huecoArriba: Dp = 0.dp,
     razonMandar: String? = SIN_CONEXION_MANDAR,
+    impresiones: ImpresionesDelTicket = ImpresionesDelTicket.NINGUNA,
+    /** Sin alta, «Impresiones» sale apagada con su razón. */
+    conAlta: Boolean = false,
     alCerrar: () -> Unit,
 ) {
     val color = LocalColoresModo.current.ticket
     val cargando = catalogo == null
+    val vacio = ticket.renglones.isEmpty() && impresiones.vacio
     // Las razones de lo apagado: las mismas de «Cobrar» en la pantalla principal.
-    val razonDeMandar = if (ticket.renglones.isEmpty()) TICKET_VACIO else razonMandar
+    val razonDeMandar = if (vacio) TICKET_VACIO else razonMandar
     HojaCompleta("hoja-ticket") {
         BarraHoja("Ticket · ${ticket.total} art.", "Los precios los pone la caja al recibirlo", alCerrar) {
             IconButton(onClick = acciones.deshacer, enabled = ticket.puedeDeshacer, modifier = Modifier.size(48.dp).testTag("deshacer-ticket")) {
@@ -404,7 +412,10 @@ fun HojaTicket(
             }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(top = huecoArriba).testTag("lista-ticket")) {
-            if (ticket.renglones.isEmpty()) {
+            if (!impresiones.vacio) {
+                item(key = "impresiones") { RenglonDeImpresiones(impresiones, acciones.impresiones, acciones.quitarImpresiones) }
+            }
+            if (vacio) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
                         Text("El ticket está vacío", style = MaterialTheme.typography.titleMedium)
@@ -422,11 +433,11 @@ fun HojaTicket(
                             Text("Buscar", maxLines = 1)
                         }
                         FilledTonalButton(
-                            onClick = {},
-                            enabled = false,
+                            onClick = acciones.impresiones,
+                            enabled = conAlta,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .semantics { stateDescription = "apagada: $SIN_CONEXION_IMPRESIONES" }
+                                .semantics { if (!conAlta) stateDescription = "apagada: $SIN_CONEXION_IMPRESIONES" }
                                 .testTag("impresiones-ticket"),
                         ) {
                             Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -434,7 +445,7 @@ fun HojaTicket(
                             Text("Impresiones", maxLines = 1)
                         }
                     }
-                    RazonApagada(SIN_CONEXION_IMPRESIONES)
+                    if (!conAlta) RazonApagada(SIN_CONEXION_IMPRESIONES)
                 }
             }
         }
@@ -443,7 +454,7 @@ fun HojaTicket(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Total", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     Text(
-                        if (cargando && ticket.renglones.isNotEmpty()) "…" else pesos(totalDe(ticket, catalogo)),
+                        if (cargando && ticket.renglones.isNotEmpty()) "…" else pesos(totalDe(ticket, catalogo) + impresiones.totalCentavos),
                         fontSize = 24.sp,
                         fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
@@ -466,7 +477,7 @@ fun HojaTicket(
                 razonDeMandar?.let { RazonApagada(it) }
                 OutlinedButton(
                     onClick = acciones.empezarOtro,
-                    enabled = ticket.renglones.isNotEmpty(),
+                    enabled = !vacio,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("empezar-otro"),
                 ) {
                     Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))

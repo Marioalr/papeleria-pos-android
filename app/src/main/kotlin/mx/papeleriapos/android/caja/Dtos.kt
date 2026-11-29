@@ -2,6 +2,7 @@ package mx.papeleriapos.android.caja
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import mx.papeleriapos.android.impresiones.ImpresionDeControlPrintElegida
 
 /*
  * Lo que viaja entre el celular y el servicio de la caja principal (el documento del POS, docs/celular-como-caja.md, «La
@@ -254,9 +255,18 @@ data class RenglonMandado(
     val precioCentavos: Long? = null,
 )
 
-/** `POST /api/cajas/{id}/mandar`: [id], uno por ticket (mandarlo otra vez con el mismo no lo duplica). */
+/**
+ * `POST /api/cajas/{id}/mandar`: [id], uno por ticket (mandarlo otra vez con el mismo no lo duplica). [impresiones] y
+ * [impresionesControlPrint] (paso 13): la caja las pone en su ticket como si se eligieran en F2; null sin ninguna.
+ */
 @Serializable
-data class SolicitudMandarTicket(val id: String, val destino: String, val renglones: List<RenglonMandado>)
+data class SolicitudMandarTicket(
+    val id: String,
+    val destino: String,
+    val renglones: List<RenglonMandado>,
+    val impresiones: List<String>? = null,
+    val impresionesControlPrint: List<ImpresionDeControlPrintElegida>? = null,
+)
 
 /** Lo que contesta: a qué caja llegó, cuántos artículos y el total con los precios del servicio. */
 @Serializable
@@ -276,9 +286,18 @@ data class TicketMandadoDto(
 @Serializable
 data class CobroPedido(val forma: Int, val montoCentavos: Long, val referencia: String? = null)
 
-/** `POST /api/cajas/{id}/cotizar`: lo que costaría, con la misma función que el cobro. No cobra nada ni pide turno. */
+/**
+ * `POST /api/cajas/{id}/cotizar`: lo que costaría, con la misma función que el cobro. No cobra nada ni pide turno. Con [id]
+ * (el del ticket) y sus impresiones, F2 las enseña «en el ticket de» este celular por 2 horas (paso 13).
+ */
 @Serializable
-data class SolicitudCotizar(val renglones: List<RenglonMandado>, val cobros: List<CobroPedido>? = null)
+data class SolicitudCotizar(
+    val renglones: List<RenglonMandado>,
+    val cobros: List<CobroPedido>? = null,
+    val id: String? = null,
+    val impresiones: List<String>? = null,
+    val impresionesControlPrint: List<ImpresionDeControlPrintElegida>? = null,
+)
 
 /** Una línea como la cobraría el servicio, con sus precios y promociones de hoy. */
 @Serializable
@@ -290,6 +309,8 @@ data class LineaCotizadaDto(
     val precioCentavos: Long = 0,
     val importeCentavos: Long = 0,
     val articuloComun: Boolean = false,
+    /** La línea «Impresiones» (o «Copias»): sin redondear, al precio del servicio. */
+    val impresiones: Boolean = false,
 )
 
 /** Con los cobros de la solicitud: cuánto falta o el cambio. */
@@ -313,6 +334,8 @@ data class CotizacionDto(
     val efectivoCentavos: Long = 0,
     val redondeoCentavos: Long = 0,
     val pago: PagoCotizadoDto? = null,
+    /** Lo de las impresiones, ya dentro del total (paso 13). */
+    val impresionesCentavos: Long = 0,
 )
 
 /**
@@ -333,6 +356,9 @@ data class SolicitudCobrar(
      * no. Un POS anterior ignora el campo y la venta queda «sin imprimir».
      */
     val imprimir: Boolean? = null,
+    /** Las impresiones del ticket (paso 13): si alguna ya no está por cobrar, contesta 409 y no cobra nada. */
+    val impresiones: List<String>? = null,
+    val impresionesControlPrint: List<ImpresionDeControlPrintElegida>? = null,
 )
 
 @Serializable

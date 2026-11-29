@@ -1,0 +1,114 @@
+package mx.papeleriapos.android.caja
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mx.papeleriapos.android.catalogo.CatalogoDeProductos
+import mx.papeleriapos.android.copia.AlmacenCopia
+import mx.papeleriapos.android.impresiones.Impresiones
+import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
+import mx.papeleriapos.android.lista.ListaLecturas
+import mx.papeleriapos.android.principal.Cobrador
+import mx.papeleriapos.android.principal.EstadoCobro
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/**
+ * Las impresiones por cobrar contra un servicio del POS de verdad (paso 13) con la base de `preparar-prueba`, nunca contra la
+ * tienda. Solo corre con `POS_URL` y una caja con turno abierto:
+ *
+ * `POS_URL=http://127.0.0.1:5180 ./gradlew :app:testDebugUnitTest --tests '*ImpresionesContraElPos*'`
+ */
+@RunWith(AndroidJUnit4::class)
+class ImpresionesContraElPosTest {
+    private val url = System.getenv("POS_URL")
+
+    @Test
+    fun `se leen sin costos, se cotizan y se cobran, y la misma en otro ticket da 409 y sale del ticket`() = runBlocking {
+        assumeTrue("Sin POS_URL no corre", url != null)
+        val d = RedLocal.direccionDe(url!!)!!
+        val app: Context = ApplicationProvider.getApplicationContext()
+        val prefs = app.getSharedPreferences("conexion-impresiones-${System.nanoTime()}", Context.MODE_PRIVATE)
+        val c = Conexion(AlmacenAlta(prefs, Cifrador.Transparente), AlmacenCopia(File(app.cacheDir, "copia-imp-${System.nanoTime()}")), ClienteCaja(), "Prueba JVM", hilo = Dispatchers.Unconfined)
+        val s = c.opcionesDeAlta(d, "dueno", "3333")[0]
+        val alta = c.darDeAlta(d, "dueno", "3333", s.id, "Celular de prueba", Conexion.seriePropuesta(s.cajas))
+
+        // Leer: sin costos, con su firma; con la misma firma, 204.
+        val lista = c.impresionesPorCobrar()!!
+        println("Impresiones: firma ${lista.firma}, ${lista.deLaSucursal.size} del módulo, Control Print ${lista.controlPrint?.configurado}")
+        val tarjetas = Impresiones.tarjetas(lista)
+        for (t in tarjetas) println("  ${t.clave} ${t.titulo} · ${t.detalle} · ${t.pc} · ${t.precioCentavos} ${t.porQueNo ?: ""}${t.aviso ?: ""}")
+        assertTrue("La base de prueba trae impresiones por cobrar", tarjetas.size >= 2)
+        assertNull("Sin cambios: 204", c.impresionesPorCobrar(lista.firma))
+        val primera = tarjetas.first { it.seElige && it.delModulo != null }
+        val segunda = tarjetas.first { it.seElige && it.delModulo != null && it.clave != primera.clave }
+
+        val alcance = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            // Cobrar en el celular la primera, con el Cobrador de la app.
+            val nuestras = ImpresionesDelTicket(alta.caja.id, listOf(primera.enTicket()))
+            val cobrador = Cobrador(c, alcance, { null }, {})
+            cobrador.abrir(ListaLecturas(), CatalogoDeProductos(emptyList()), nuestras)
+            val listo = withTimeout(15_000) { cobrador.estado.first { it.cotizacion != null || it.error != null } }
+            assertNull(listo.error)
+            val cot = listo.cotizacion!!
+            println("Cotizada: total ${cot.totalCentavos}, efectivo ${cot.efectivoCentavos}, impresiones ${cot.impresionesCentavos}; líneas ${cot.lineas.map { "${it.descripcion}=${it.importeCentavos} imp=${it.impresiones}" }}")
+            assertEquals(primera.precioCentavos, cot.impresionesCentavos)
+            assertTrue(cot.lineas.any { it.impresiones })
+            // F2 (y el celular) la ven «en el ticket de» este celular.
+            val marcada = Impresiones.tarjetas(c.impresionesPorCobrar()!!).first { it.clave == primera.clave }
+            println("Marca: ${marcada.enTicketDe}")
+            assertNotNull(marcada.enTicketDe)
+            var cobrada = false
+            cobrador.cobrar { cobrada = true }
+            val fin = withTimeout(30_000) { cobrador.estado.first { !it.cobrando && (it.cobrada != null || it.error != null) } }
+            assertNull(fin.error)
+            assertTrue(cobrada)
+            println("Cobrada: folio ${fin.cobrada!!.folio}, ${fin.cobrada!!.cobradoCentavos}")
+            assertTrue("Ya no está por cobrar", Impresiones.tarjetas(c.impresionesPorCobrar()!!).none { it.clave == primera.clave })
+
+            // Otro ticket con la misma (otro celular la tenía) y una más: sale la cobrada, se cotiza sin ella y se cobra.
+            var ajustadas: ImpresionesDelTicket? = null
+            val otro = Cobrador(c, alcance, { null }, {}, ajustarImpresiones = { ajustadas = it })
+            otro.abrir(ListaLecturas(), CatalogoDeProductos(emptyList()), ImpresionesDelTicket(alta.caja.id, listOf(primera.enTicket(), segunda.enTicket())))
+            val e2: EstadoCobro = withTimeout(15_000) { otro.estado.first { it.cotizacion != null || (it.error != null && it.cajas == null) } }
+            println("Segunda cotización: ${e2.cotizacion?.totalCentavos} · ${e2.error ?: ""}")
+            assertEquals(listOf(segunda.clave), ajustadas?.lista?.map { it.clave })
+            assertEquals(segunda.precioCentavos, e2.cotizacion?.impresionesCentavos)
+            assertTrue(e2.puedeCobrar)
+            otro.cobrar { }
+            val e3 = withTimeout(30_000) { otro.estado.first { !it.cobrando && (it.cobrada != null || it.error != e2.error) } }
+            println("Con la que quedó: folio ${e3.cobrada?.folio} ${e3.error ?: ""}")
+            assertNotNull(e3.cobrada)
+
+            // El estado de las dos: cobradas, con su folio.
+            println("Estado: " + ClienteCajaCrudo.estado(url, prefs, alta.caja.id, listOf(primera.delModulo!!, segunda.delModulo!!)))
+        } finally {
+            alcance.cancel()
+        }
+        Unit
+    }
+}
+
+/** `GET …/impresiones/estado`, solo para verlo en la prueba (la app todavía no lo usa). */
+private object ClienteCajaCrudo {
+    fun estado(url: String, prefs: android.content.SharedPreferences, cajaId: String, ids: List<String>): String {
+        val llave = AlmacenAlta(prefs, Cifrador.Transparente).leer()?.llave ?: return "(sin llave)"
+        val r = okhttp3.Request.Builder().url("${url.trimEnd('/')}/api/cajas/$cajaId/impresiones/estado?ids=${ids.joinToString(",")}")
+            .header(ClienteCaja.ENCABEZADO_LLAVE, llave).build()
+        return okhttp3.OkHttpClient().newCall(r).execute().use { it.body?.string().orEmpty() }
+    }
+}

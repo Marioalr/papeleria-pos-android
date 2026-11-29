@@ -19,6 +19,7 @@ import mx.papeleriapos.android.catalogo.ARTICULO_COMUN
 import mx.papeleriapos.android.catalogo.CatalogoDeProductos
 import mx.papeleriapos.android.lista.ListaLecturas
 import mx.papeleriapos.android.catalogo.pesos
+import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
 import java.util.UUID
 
 /*
@@ -76,14 +77,25 @@ fun renglonesParaMandar(ticket: ListaLecturas, catalogo: CatalogoDeProductos): L
  * si el ticket cambia, otro. Lo comparten [Mandador] y [Cobrador].
  */
 class IdsDeTicket(private val nuevoId: () -> String = { UUID.randomUUID().toString() }) {
-    private var intento: Pair<List<RenglonMandado>, String>? = null
+    /** Lo que llevaba el ticket ([LoQueLleva], o solo sus renglones) y su Id. */
+    private var intento: Pair<Any, String>? = null
 
     /** El Id que salió (a cobrar o a mandar) y no contestó: no se sabe si llegó. */
     private var sinRespuesta: String? = null
 
     @Synchronized
-    fun de(renglones: List<RenglonMandado>): String =
-        intento?.takeIf { it.first == renglones }?.second ?: nuevoId().also { intento = renglones to it }
+    fun de(lleva: Any): String =
+        intento?.takeIf { it.first == lleva }?.second ?: nuevoId().also { intento = lleva to it }
+
+    /**
+     * El cobro no pasó (409 de las impresiones: no se cobró nada) y el ticket se ajustó a [ahora]: sigue con el mismo Id,
+     * como pide el servicio.
+     */
+    @Synchronized
+    fun seguirCon(antes: Any, ahora: Any) {
+        val i = intento ?: return
+        if (i.first == antes) intento = ahora to i.second
+    }
 
     /** El ticket ya llegó a donde iba (o ya se cobró): el siguiente es otro. */
     @Synchronized
@@ -103,9 +115,20 @@ class IdsDeTicket(private val nuevoId: () -> String = { UUID.randomUUID().toStri
      * es otra venta y se cobraría dos veces.
      */
     @Synchronized
-    fun enDuda(renglones: List<RenglonMandado>? = null): Boolean {
+    fun enDuda(lleva: Any? = null): Boolean {
         val i = intento ?: return false
-        return sinRespuesta != null && i.second == sinRespuesta && (renglones == null || i.first == renglones)
+        return sinRespuesta != null && i.second == sinRespuesta && (lleva == null || i.first == lleva)
+    }
+}
+
+/**
+ * Lo que hace a un ticket el mismo para su Id: sus renglones y sus impresiones. Las de Control Print van por su número: con
+ * un precio nuevo (el 409 al cobrar) sigue siendo el mismo ticket.
+ */
+data class LoQueLleva(val renglones: List<RenglonMandado>, val delModulo: List<String> = emptyList(), val deControlPrint: List<Long> = emptyList()) {
+    companion object {
+        fun de(renglones: List<RenglonMandado>, impresiones: ImpresionesDelTicket): LoQueLleva =
+            LoQueLleva(renglones, impresiones.delModulo.orEmpty(), impresiones.controlPrint.orEmpty().map { it.id })
     }
 }
 
@@ -169,15 +192,15 @@ class Mandador(
      * Manda [ticket] a la caja elegida. Si la caja lo guardó, [alMandar] con el texto del aviso («Enviado a Caja 2 · 4 art. ·
      * $129.50»); si no, el error se queda en la hoja y el ticket, en el celular.
      */
-    fun mandar(ticket: ListaLecturas, catalogo: CatalogoDeProductos, alMandar: (String) -> Unit) {
+    fun mandar(ticket: ListaLecturas, catalogo: CatalogoDeProductos, impresiones: ImpresionesDelTicket = ImpresionesDelTicket.NINGUNA, alMandar: (String) -> Unit) {
         val caja = _estado.value.cajaElegida ?: return
         if (_estado.value.mandando) return
         val renglones = renglonesParaMandar(ticket, catalogo)
-        val id = ids.de(renglones)
+        val id = ids.de(LoQueLleva.de(renglones, impresiones))
         _estado.update { it.copy(mandando = true, error = null) }
         trabajo = alcance.launch {
             try {
-                val r = canal.mandar(SolicitudMandarTicket(id, caja.id, renglones))
+                val r = canal.mandar(SolicitudMandarTicket(id, caja.id, renglones, impresiones.delModulo, impresiones.controlPrint))
                 guardarUltima(caja.id)
                 if (r.recibido) {
                     ids.olvidar()

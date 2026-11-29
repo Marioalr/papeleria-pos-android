@@ -106,7 +106,7 @@ class PantallaPrincipalLetraGrandeTest : PruebaDePantalla() {
         // ↖ «Impresiones», apagada: el aviso trae su razón completa.
         compose.onNodeWithTag("opcion-diagonal").performClick()
         idle()
-        val texto = compose.onNode(hasAnyAncestor(hasTestTag("aviso")) and hasText("Las impresiones llegan", substring = true), useUnmergedTree = true)
+        val texto = compose.onNode(hasAnyAncestor(hasTestTag("aviso")) and hasText("Las impresiones piden el alta", substring = true), useUnmergedTree = true)
             .fetchSemanticsNode()
         val aviso = disposicion(texto)!!
         assertFalse("El aviso se corta en «…»", (0 until aviso.lineCount).any { aviso.isLineEllipsized(it) })

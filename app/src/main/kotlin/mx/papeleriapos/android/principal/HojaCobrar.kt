@@ -117,7 +117,14 @@ fun HojaCobrar(
     var tecleado by rememberSaveable { mutableStateOf("") }
     val efectivo = estado.forma == FormaDePago.EFECTIVO
     HojaCompleta("hoja-cobrar") {
-        val articulos = if (estado.articulos == 1) "1 art." else "${estado.articulos} art."
+        val articulos = listOfNotNull(
+            when {
+                estado.articulos == 0 && estado.trabajos > 0 -> null
+                estado.articulos == 1 -> "1 art."
+                else -> "${estado.articulos} art."
+            },
+            estado.trabajos.takeIf { it > 0 }?.let { "${mx.papeleriapos.android.impresiones.ImpresionesDelTicket.trabajos(it)} de impresión" },
+        ).joinToString(" · ")
         BarraHoja("Cobrar", articulos, alCerrar)
         // Todo va abajo, pegado a «Cobrar»: lo que se toca queda al alcance del pulgar (visto en el emulador: arriba, los
         // billetes quedaban a media pantalla). Si no cabe (el teclado de «Otro…», la letra grande), se desplaza.
