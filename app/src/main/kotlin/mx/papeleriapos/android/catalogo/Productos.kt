@@ -169,6 +169,9 @@ fun desdeMayoreo(p: Producto): String? = p.mayoreo?.let { "Desde ${it.desde}: ${
 /** Lo contado o lo leído, abreviado: «1 pza» con una sola y «3 pzs» con más (también «0 pzs»). */
 fun pzs(n: Int): String = if (n == 1) "1 pza" else "$n pzs"
 
+/** Cuántos productos distintos lleva un conteo: «1 producto», «2 productos». */
+fun cuantosProductos(n: Int): String = if (n == 1) "1 producto" else "$n productos"
+
 /** «$1,234.50», como los importes de la caja: con comas en los miles y siempre dos decimales. */
 fun pesos(centavos: Long): String {
     val negativo = centavos < 0

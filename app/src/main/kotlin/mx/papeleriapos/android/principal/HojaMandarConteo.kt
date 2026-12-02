@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import mx.papeleriapos.android.catalogo.cuantosProductos
 import mx.papeleriapos.android.catalogo.pzs
 import mx.papeleriapos.android.tema.LocalColoresModo
 
@@ -72,7 +73,7 @@ fun HojaMandarConteo(
         listo = true
     }
     HojaCompleta("hoja-mandar-conteo") {
-        BarraHoja("¿A qué caja va el conteo?", "${pzs(contadas)} · ${if (productos == 1) "1 producto" else "$productos productos"}", alCerrar)
+        BarraHoja("¿A qué caja va el conteo?", "${pzs(contadas)} · ${cuantosProductos(productos)}", alCerrar)
         val cajas = estado.cajas
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 4.dp)) {
             Text(

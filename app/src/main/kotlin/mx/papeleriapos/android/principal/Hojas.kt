@@ -107,6 +107,7 @@ import mx.papeleriapos.android.botonrapido.SIN_CONEXION_IMPRESIONES
 import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
 import mx.papeleriapos.android.botonrapido.SIN_CONEXION_MANDAR
 import mx.papeleriapos.android.catalogo.ARTICULO_COMUN
+import mx.papeleriapos.android.catalogo.cuantosProductos
 import mx.papeleriapos.android.catalogo.pzs
 import mx.papeleriapos.android.catalogo.CatalogoDeProductos
 import mx.papeleriapos.android.catalogo.Producto
@@ -652,11 +653,12 @@ class AccionesMenu(
  * deja aquí. Lo demás son las otras pantallas: actualizar la app, la conexión con la caja principal y Ajustes.
  *
  * @param contadas Las piezas del conteo guardado: con ellas, «Seguir contando» y «Empezar otro conteo».
+ * @param productos Los productos distintos de ese conteo: «Seguir contando · 3 pzs · 2 productos».
  * @param version La instalada, como la dice Ajustes.
  * @param conexion Cómo está la conexión, en una línea.
  */
 @Composable
-fun HojaMenu(modo: ModoApp, contadas: Int, version: String, conexion: String, acciones: AccionesMenu, alCerrar: () -> Unit) {
+fun HojaMenu(modo: ModoApp, contadas: Int, productos: Int = 0, version: String, conexion: String, acciones: AccionesMenu, alCerrar: () -> Unit) {
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier
@@ -678,7 +680,7 @@ fun HojaMenu(modo: ModoApp, contadas: Int, version: String, conexion: String, ac
                 } else {
                     OpcionDelMenu(
                         Icons.Filled.Inventory2, "Contar inventario",
-                        if (contadas > 0) "Seguir contando · ${pzs(contadas)}" else "El escáner cuenta piezas en lugar de vender",
+                        if (contadas > 0) "Seguir contando · ${pzs(contadas)}" + if (productos > 0) " · ${cuantosProductos(productos)}" else "" else "El escáner cuenta piezas en lugar de vender",
                         "menu-contar", acciones.contar,
                     )
                 }
