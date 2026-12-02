@@ -2,7 +2,12 @@
 
 Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más nueva va arriba.
 
-## 0.5.8 (sin publicar)
+## 0.5.9 (sin publicar)
+
+- **El conteo dice cuántos productos distintos lleva**, además de las piezas: «Terminar conteo · 3 pzs» con «2 productos ·
+  se queda guardado en este celular» abajo, y en el menú «Seguir contando · 3 pzs · 2 productos».
+
+## 0.5.8
 
 **Las impresiones por cobrar, en el ticket del celular** ([docs/propuesta-impresiones.md](docs/propuesta-impresiones.md);
 paso 13 del documento del POS). Necesita un POS con el paso 13; con uno anterior, la hoja lo dice y la caja las agrega con F2.

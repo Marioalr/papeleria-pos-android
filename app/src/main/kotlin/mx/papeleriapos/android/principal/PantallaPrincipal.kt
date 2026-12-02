@@ -104,6 +104,7 @@ import mx.papeleriapos.android.caja.Conexion
 import mx.papeleriapos.android.catalogo.FuenteDeProductos
 import mx.papeleriapos.android.catalogo.Producto
 import mx.papeleriapos.android.catalogo.pesos
+import mx.papeleriapos.android.catalogo.cuantosProductos
 import mx.papeleriapos.android.catalogo.pzs
 import mx.papeleriapos.android.sesion.ALTO_BARRA_COMPLETA
 import mx.papeleriapos.android.sesion.BarraSesion
@@ -394,7 +395,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
         // taparía.
         if (sinPermiso) {
             // El menú se abre igual, sobre el aviso del permiso.
-            if (hoja == Hoja.Menu) ElMenu(vm, piso, modo, conteo.total, catalogo, dePrueba, accionesMenu)
+            if (hoja == Hoja.Menu) ElMenu(vm, piso, modo, conteo.total, conteo.renglones.size, catalogo, dePrueba, accionesMenu)
             return@BoxWithConstraints
         }
         // Mientras se cuenta, la pantalla lo dice arriba y ofrece volver (con la sesión de prueba, ahí va su barra).
@@ -450,6 +451,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                     total = if (catalogo == null && ticket.renglones.isNotEmpty()) "…" else pesos(totalDe(ticket, catalogo) + impresionesTicket.totalCentavos),
                     razonCobrar = razonCobrar,
                     contadas = conteo.total,
+                    productosContados = conteo.renglones.size,
                     zurdo = zurdo,
                     alCobrar = { if (razonCobrar == null) piso.abrir(Hoja.Cobrar) else piso.rechazar(razonCobrar) },
                     // Con algo contado, a qué caja mandarlo (o volver a vender sin mandar); sin nada, de regreso a vender.
@@ -619,7 +621,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                             errorDeImpresion = cobro.errorDeImpresion, alImprimir = { vm.cobrador.imprimirTicket() },
                         ) { piso.cerrarHoja(hizoAlgo = true) }
                     }
-                    Hoja.Menu -> ElMenu(vm, piso, modo, conteo.total, catalogo, dePrueba, accionesMenu)
+                    Hoja.Menu -> ElMenu(vm, piso, modo, conteo.total, conteo.renglones.size, catalogo, dePrueba, accionesMenu)
                     Hoja.Comun -> HojaComun(piso::agregarComun) { piso.cerrarHoja() }
                     is Hoja.Cantidad -> {
                         // El renglón de la tarjeta: del ticket o, al contar, del conteo.
@@ -710,7 +712,7 @@ private const val MS_PARA_CONOCER_EL_ANUNCIO = 250L
 
 /** «Este celular», con cómo está la conexión: se lee solo mientras el menú está abierto (cambia con cada latido). */
 @Composable
-private fun ElMenu(vm: EscanerViewModel, piso: Piso, modo: ModoApp, contadas: Int, catalogo: mx.papeleriapos.android.catalogo.CatalogoDeProductos?, dePrueba: Boolean, acciones: AccionesMenu) {
+private fun ElMenu(vm: EscanerViewModel, piso: Piso, modo: ModoApp, contadas: Int, productos: Int, catalogo: mx.papeleriapos.android.catalogo.CatalogoDeProductos?, dePrueba: Boolean, acciones: AccionesMenu) {
     val contexto = LocalContext.current.applicationContext
     val conexion by remember(contexto) { Conexion.del(contexto).estado }.collectAsStateWithLifecycle()
     // Si ya se buscó y hay una versión nueva, el menú lo dice; la app nunca busca sola.
@@ -719,6 +721,7 @@ private fun ElMenu(vm: EscanerViewModel, piso: Piso, modo: ModoApp, contadas: In
     HojaMenu(
         modo = modo,
         contadas = contadas,
+        productos = productos,
         version = BuildConfig.VERSION_NAME + if (nueva != null) " · hay una nueva: $nueva" else "",
         conexion = textoConexion(conexion, catalogo, dePrueba),
         acciones = acciones,
@@ -773,6 +776,8 @@ private fun BarraDeAbajo(
     total: String,
     razonCobrar: String?,
     contadas: Int,
+    /** Los productos distintos del conteo («3 pzs · 2 productos»). */
+    productosContados: Int = 0,
     /** Los trabajos de impresión del ticket (cuentan aparte de los artículos). */
     trabajos: Int = 0,
     zurdo: Boolean,
@@ -811,7 +816,8 @@ private fun BarraDeAbajo(
             val tinta = if (apagado) MaterialTheme.colorScheme.onSurfaceVariant else color.enColor
             Text(
                 when {
-                    !venta -> "Terminar conteo · ${pzs(contadas)}"
+                    // Con un solo renglón (letra muy grande), los productos van aquí; si no, abajo.
+                    !venta -> "Terminar conteo · ${pzs(contadas)}" + if (unRenglon && productosContados > 0) " · ${cuantosProductos(productosContados)}" else ""
                     articulos == 0 && trabajos == 0 -> "Cobrar"
                     else -> "Cobrar · $total"
                 },
@@ -826,6 +832,7 @@ private fun BarraDeAbajo(
             if (!unRenglon) {
                 Text(
                     when {
+                        !venta && productosContados > 0 -> "${cuantosProductos(productosContados)} · se queda guardado en este celular"
                         !venta -> "Lo contado se queda guardado en este celular"
                         articulos == 0 && trabajos == 0 -> "Ticket vacío"
                         else -> listOfNotNull(

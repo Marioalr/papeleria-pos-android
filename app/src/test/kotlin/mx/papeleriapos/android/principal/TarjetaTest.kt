@@ -3,6 +3,7 @@ package mx.papeleriapos.android.principal
 import android.app.Application
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -172,6 +173,22 @@ class TarjetaTest : PruebaDePantalla() {
         idle()
         assertEquals("Sin alta no hay a qué caja mandarlo", SIN_CONEXION_MANDAR, vm.piso.aviso.value?.texto)
         assertNull(vm.piso.hoja.value)
+    }
+
+    @Test
+    fun `el conteo dice las piezas y cuantos productos distintos`() {
+        abrir(ModoApp.CONTEO)
+        leer(LAPIZ)
+        leer(LAPIZ)
+        leer(CUADERNO)
+        assertEquals("Terminar conteo · 3 pzs", textoEn("total-conteo"))
+        assertEquals("2 productos · se queda guardado en este celular", textoEn("detalle-cobrar"))
+        // De regreso a vender, el menú lo dice igual.
+        vm.cambiarModoApp(ModoApp.VENTA)
+        idle()
+        compose.onNodeWithTag("boton-menu").performClick()
+        idle()
+        assertEquals(1, compose.onAllNodes(hasText("Seguir contando · 3 pzs · 2 productos"), useUnmergedTree = true).fetchSemanticsNodes().size)
     }
 
     @Test

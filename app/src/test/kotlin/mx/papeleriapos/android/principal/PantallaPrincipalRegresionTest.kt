@@ -924,6 +924,7 @@ class PantallaPrincipalRegresionTest : PruebaDePantalla() {
         abrir(ModoApp.CONTEO)
         leer(GOMA)
         assertEquals(1, compose.onAllNodes(hasText("Terminar conteo · 1 pza"), useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodes(hasText("1 producto · se queda guardado en este celular"), useUnmergedTree = true).fetchSemanticsNodes().size)
         assertEquals("Goma blanca chica, va 1", vm.piso.anuncio.value?.texto)
         leer(GOMA)
         assertEquals(1, compose.onAllNodes(hasText("Terminar conteo · 2 pzs"), useUnmergedTree = true).fetchSemanticsNodes().size)
