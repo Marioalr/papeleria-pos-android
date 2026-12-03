@@ -11,6 +11,10 @@ Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más
     `GET /api/cajas/{caja}/cobrar/{id}`). Si ya se cobró, lo enseña cobrado y no lo vuelve a cobrar.
   - Si no se sabe (sin red, o un POS que todavía no contesta esa pregunta), el ticket se queda «en duda» con el mismo Id:
     cobrarlo otra vez no lo cobra dos veces. Nunca detiene la venta.
+  - Si el POS dice que no se cobró, el ticket sigue con el mismo Id: si aquel cobro seguía en camino y entra después, el
+    siguiente contesta esa venta y sale del ticket solo lo que entró.
+  - Una venta que se cobró y después cancelaron en la caja no se vuelve a cobrar ni cuenta en «Lo que cobré»: la hoja dice
+    «Se canceló en la caja», con su folio (necesita un POS que mande `cancelada`; con uno anterior, sale como cobrada).
 - **Lo que se escanea mientras se cobra, se manda o se manda el conteo, se queda** (A5-02, A5-03). Al contestar, sale del
   ticket o del conteo solo lo que se fue. «Cobrado» dice cuántos artículos quedaron sin cobrar, y el conteo sigue en
   «Contar» si quedó algo. Volver a abrir la hoja mientras sale ya no lo cancela ni manda otro.

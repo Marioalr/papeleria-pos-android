@@ -98,6 +98,9 @@ class UnSoloCobroTest {
         var soltar: CompletableDeferred<Unit>? = null
         var preguntar: (String) -> EstadoDelCobroDto = { throw NoSeMando("No está.", http = 404) }
 
+        /** Las ventas que se cobraron y después cancelaron en una caja (el POS lo dice con `cancelada`). */
+        val canceladas = HashSet<String>()
+
         fun precio(r: RenglonMandado): Long = if (r.codigo == cuaderno.clave) 4600 else 550
         fun total(renglones: List<RenglonMandado>): Long = renglones.sumOf { precio(it) * it.cantidadMilesimas / 1000 }
 
@@ -107,6 +110,7 @@ class UnSoloCobroTest {
             return VentaCobradaDto(
                 id = id, folio = "${ventas.keys.indexOf(id) + 1}", caja = "Caja 1", totalCentavos = total, cobradoCentavos = efectivo,
                 recibidoCentavos = efectivo, yaCobrada = yaCobrada, cobros = listOf(CobroHechoDto(0, efectivo, efectivo, 0)),
+                cancelada = id in canceladas,
             )
         }
 
@@ -540,6 +544,88 @@ class UnSoloCobroTest {
         assertEquals(4600L, cobrada.totalCentavos)
         assertTrue(c.estado.value.cobradoExacto)
         assertEquals("El lápiz no entró en esa venta: se queda", listOf(lapiz.clave), venta.value.renglones.map { it.codigo })
+    }
+
+    // ---- Una venta que se cobró y la cancelaron en la caja ----
+
+    @Test
+    fun `una venta cobrada y cancelada en la caja no se cobra otra vez, no se anota y se dice`() = runTest(hilo) {
+        leer(cuaderno)
+        val s = Servicio().apply {
+            sinRespuesta = 1
+            preguntar = ::comoLaRuta
+        }
+        val ids = ids()
+        val anotadas = ArrayList<VentaCobradaDto>()
+        val c = Cobrador(s, this, { null }, {}, ids, anotar = { anotadas += it }, alCobrarse = p::cobrado)
+        abrirYCobrar(c)
+        val id = s.cobros.single().id
+        s.canceladas += id // en la caja vieron la venta y la cancelaron
+
+        p.cerrarHoja()
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo)
+        advanceUntilIdle()
+        assertEquals("No se cobró otra vez", 1, s.cobros.size)
+        assertTrue(c.estado.value.cobrada!!.cancelada)
+        assertEquals("La hoja dice lo que pasó", Hoja.Cobrado, p.hoja.value)
+        assertTrue("No cuenta en «Lo que cobré»", anotadas.isEmpty())
+        assertTrue("Sale del ticket: volver a cobrarlo es escanearlo otra vez", venta.value.renglones.isEmpty())
+        assertTrue(ids.porPreguntar().isEmpty())
+
+        // Si el cliente todavía va a pagar: escanearlo otra vez es otro ticket, con otro Id.
+        p.cerrarHoja()
+        leer(cuaderno)
+        abrirYCobrar(c)
+        assertNotEquals(id, s.cobros.last().id)
+        assertEquals(2, s.ventas.size)
+        assertEquals(1, anotadas.size)
+    }
+
+    @Test
+    fun `cobrar otra vez una venta que cancelaron en la caja contesta esa, sin cobrar otra ni anotarla`() = runTest(hilo) {
+        leer(cuaderno)
+        val s = Servicio().apply { sinRespuesta = 1 } // un POS sin la ruta: se sabe al cobrar con el mismo Id
+        val ids = ids()
+        val anotadas = ArrayList<VentaCobradaDto>()
+        val c = Cobrador(s, this, { null }, {}, ids, anotar = { anotadas += it }, alCobrarse = p::cobrado)
+        abrirYCobrar(c)
+        val id = s.cobros.single().id
+        s.canceladas += id
+        p.cerrarHoja()
+        abrirYCobrar(c)
+        assertEquals("El mismo Id", listOf(id, id), s.cobros.map { it.id })
+        assertEquals(1, s.ventas.size)
+        val v = c.estado.value.cobrada!!
+        assertTrue(v.yaCobrada && v.cancelada)
+        assertTrue(anotadas.isEmpty())
+        assertEquals(Hoja.Cobrado, p.hoja.value)
+        assertTrue(venta.value.renglones.isEmpty())
+    }
+
+    @Test
+    fun `de un ticket anterior cobrado y cancelado en la caja se dice antes de cobrar el siguiente`() = runTest(hilo) {
+        leer(cuaderno)
+        val s = Servicio().apply {
+            sinRespuesta = 1
+            preguntar = ::comoLaRuta
+        }
+        val ids = ids()
+        val anotadas = ArrayList<VentaCobradaDto>()
+        val c = Cobrador(s, this, { null }, {}, ids, anotar = { anotadas += it }, alCobrarse = p::cobrado)
+        abrirYCobrar(c)
+        s.canceladas += s.cobros.single().id
+        p.cerrarHoja()
+        p.empezarOtroTicket()
+        ids.vaciado()
+        leer(lapiz)
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo)
+        advanceUntilIdle()
+        assertEquals("El ticket anterior se cobró con el folio 1 y lo cancelaron en la Caja 1.", c.estado.value.nota)
+        assertTrue(anotadas.isEmpty())
+        assertEquals("El ticket de ahora sigue", listOf(lapiz.clave), venta.value.renglones.map { it.codigo })
+        assertTrue(c.estado.value.puedeCobrar)
     }
 
     // ---- Mandar a una caja ----

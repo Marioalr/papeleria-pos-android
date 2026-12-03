@@ -391,6 +391,11 @@ data class VentaCobradaDto(
     val yaCobrada: Boolean = false,
     /** Qué pasó con el ticket (paso 11); null con un POS que todavía no imprime lo del celular. */
     val impresion: ImpresionDto? = null,
+    /**
+     * Esa venta se cobró y después la cancelaron en una caja (con [yaCobrada]). No se vuelve a cobrar ni cuenta en «Lo que
+     * cobré»: se dice lo que pasó. Un POS que todavía no lo manda: false.
+     */
+    val cancelada: Boolean = false,
 )
 
 /**

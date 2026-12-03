@@ -217,6 +217,27 @@ class HojaCobrarTest {
     }
 
     @Test
+    fun `una venta que cancelaron en la caja dice lo que paso, sin cambio ni ticket que pedir`() {
+        val venta = VentaCobradaDto(
+            id = "v", folio = "7", caja = "Caja 1", articulos = 1.0, totalCentavos = 4600, cobradoCentavos = 5000, cambioCentavos = 400,
+            cobros = listOf(CobroHechoDto(0, 4600, 5000, 400)), yaCobrada = true, cancelada = true,
+            impresion = ImpresionDto("no-pedida", null, "Su ticket no ha salido: pídelo aquí si lo quieren."),
+        )
+        compose.setContent { TemaEscaner(oscuro = false) { HojaCobrado(venta) {} } }
+        compose.onNodeWithTag("cobrado-titulo").assertTextEquals("Se canceló en la caja")
+        compose.onNodeWithTag("cobrado-cancelada").assertTextEquals(
+            "Ese ticket se cobró con el folio 7 y después lo cancelaron en la Caja 1: no se cobró otra vez. "
+                + "Si el cliente todavía no paga, revísalo con la caja antes de cobrarlo de nuevo.",
+        )
+        compose.onNodeWithTag("cobrado-folio").assertTextEquals("Folio 7 · Caja 1")
+        compose.onNodeWithTag("cobrado-cambio").assertDoesNotExist()
+        compose.onNodeWithTag("cobrado-detalle").assertDoesNotExist()
+        compose.onNodeWithTag("cobrado-ticket").assertDoesNotExist()
+        compose.onNodeWithTag("imprimir-ticket").assertDoesNotExist()
+        compose.onNodeWithTag("siguiente-cliente").assertExists()
+    }
+
+    @Test
     fun `cobrado dice si se pidio el ticket`() {
         val venta = VentaCobradaDto(folio = "A-000124", caja = "Caja 1", articulos = 1.0, cobradoCentavos = 2300, cobros = listOf(CobroHechoDto(1, 2300)))
         var pidio by mutableStateOf(true)

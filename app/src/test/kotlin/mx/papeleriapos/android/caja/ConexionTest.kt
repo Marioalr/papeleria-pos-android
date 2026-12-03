@@ -393,6 +393,9 @@ class ConexionTest {
         val cobrado = espera { conexion.estadoDelCobro("t1") }
         assertEquals(true, cobrado.cobrado)
         assertEquals(Triple("7", 4700L, true), Triple(cobrado.venta!!.folio, cobrado.venta!!.totalCentavos, cobrado.venta!!.yaCobrada))
+        assertFalse("Un POS que no lo dice: no cancelada", cobrado.venta!!.cancelada)
+        estadoDelCobro = MockResponse().setBody("""{"id":"t1","cobrado":true,"venta":{"id":"t1","folio":"7","caja":"Caja 1","yaCobrada":true,"cancelada":true}}""")
+        assertTrue("Cobrada y cancelada en la caja", espera { conexion.estadoDelCobro("t1") }.venta!!.cancelada)
         // Algo que contesta 200 sin decirlo (una página, otra cosa): no se concluye; como sin red.
         estadoDelCobro = MockResponse().setBody("<html>no</html>")
         val raro = runCatching { espera { conexion.estadoDelCobro("t1") } }.exceptionOrNull() as NoSeMando

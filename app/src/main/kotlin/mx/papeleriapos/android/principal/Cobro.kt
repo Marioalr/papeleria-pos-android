@@ -259,16 +259,18 @@ class Cobrador(
             val venta = r?.venta
             when {
                 r?.cobrado == true && venta != null -> {
+                    // Ya es una venta: ese Id no se vuelve a cobrar, aunque la hayan cancelado en la caja (eso se dice).
                     val esteTicket = id == delTicket
                     val cobrado = LoCobrado.de(venta, ids.cerrar(id), ensenar = esteTicket)
-                    anotar(venta)
+                    if (!venta.cancelada) anotar(venta)
                     if (esteTicket) {
                         _estado.update { it.copy(cobrada = venta, impresion = venta.impresion, errorDeImpresion = null, cobradoExacto = cobrado.exacto) }
                         alCobrarse(cobrado)
                         return true
                     }
                     alCobrarse(cobrado)
-                    notas += "El ticket anterior sí se cobró: folio ${venta.folio} · ${pesos(venta.cobradoCentavos)}."
+                    notas += if (venta.cancelada) "El ticket anterior se cobró con el folio ${venta.folio} y lo cancelaron en la ${venta.caja}."
+                    else "El ticket anterior sí se cobró: folio ${venta.folio} · ${pesos(venta.cobradoCentavos)}."
                 }
                 r?.cobrado == false -> {
                     // Uno mandado a una caja puede estar en su espera: de ese no se dice nada (si se cobra, es con su Id).
@@ -323,7 +325,8 @@ class Cobrador(
                 // Nuevo: se cobró justo esto. Ya estaba: lo de una salida de antes con ese Id (la del total que cobró).
                 val salidas = ids.cerrar(solicitud.id)
                 val cobrado = if (venta.yaCobrada) LoCobrado.de(venta, salidas) else LoCobrado(venta, lleva)
-                anotar(venta)
+                // Una que ya estaba y la cancelaron en la caja: no se cobró otra vez, pero tampoco cuenta como cobrada.
+                if (!venta.cancelada) anotar(venta)
                 _estado.update {
                     it.copy(cobrando = false, cobrada = venta, impresion = venta.impresion, errorDeImpresion = null, nota = null, cobradoExacto = cobrado.exacto)
                 }
