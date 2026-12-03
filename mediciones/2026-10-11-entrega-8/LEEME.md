@@ -11,7 +11,7 @@ registro por intento, resolución, lado a lado y luz en la mira) cambiaron la ap
   compilado (`cmd package compile -f -m speed-profile`). Se instaló desinstalando la anterior (otra firma); desde hoy
   la app del Pixel va con la llave de depuración de esta PC. El APK medido, las 45 trazas de Perfetto, el
   `dumpsys media.camera` y la captura del banco están fuera de git, en
-  `C:\Users\salva\Documents\TPV\mediciones-pixel8pro\2026-10-11-entrega-8\`.
+  `%USERPROFILE%\Documents\TPV\mediciones-pixel8pro\2026-10-11-entrega-8\`.
 
 ## Ficha de la cámara
 
