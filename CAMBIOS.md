@@ -2,10 +2,8 @@
 
 Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más nueva va arriba.
 
-## 0.5.9 (sin publicar)
+## 0.5.10 (sin publicar)
 
-- **El conteo dice cuántos productos distintos lleva**, además de las piezas: «Terminar conteo · 3 pzs» con «2 productos ·
-  se queda guardado en este celular» abajo, y en el menú «Seguir contando · 3 pzs · 2 productos».
 - **Un cobro que se quedó sin respuesta no se cobra dos veces** (auditoría 2, A5-01).
   - El Id del ticket se guarda en el celular con el ticket. No cambia al agregar, quitar o mover renglones, ni si Android
     cierra la app; cambia solo cuando el ticket se cobra o se vacía.
@@ -16,6 +14,11 @@ Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más
 - **Lo que se escanea mientras se cobra, se manda o se manda el conteo, se queda** (A5-02, A5-03). Al contestar, sale del
   ticket o del conteo solo lo que se fue. «Cobrado» dice cuántos artículos quedaron sin cobrar, y el conteo sigue en
   «Contar» si quedó algo. Volver a abrir la hoja mientras sale ya no lo cancela ni manda otro.
+
+## 0.5.9
+
+- **El conteo dice cuántos productos distintos lleva**, además de las piezas: «Terminar conteo · 3 pzs» con «2 productos ·
+  se queda guardado en este celular» abajo, y en el menú «Seguir contando · 3 pzs · 2 productos».
 
 ## 0.5.8
 
