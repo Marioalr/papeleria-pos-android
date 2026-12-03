@@ -149,6 +149,12 @@ data class Salida(
     val totalCentavos: Long? = null,
     /** La caja de este celular en la sucursal donde salió: solo esa sucursal sabe si se cobró. */
     val caja: String? = null,
+    /**
+     * El servicio dijo que con su Id no había venta. Ya no está en duda ni se pregunta otra vez, pero se guarda: esa llamada
+     * pudo seguir en camino y cobrarse después. Entonces el siguiente cobro (con el mismo Id) contesta esa venta, y con esto
+     * se sabe qué quitar del ticket; y un ticket que regresa con «Deshacer» sigue con su Id.
+     */
+    val negada: Boolean = false,
 )
 
 /** Lo que se guarda en el disco: el Id del ticket de ahora y lo que salió sin respuesta. */
@@ -216,7 +222,11 @@ class IdsDeTicket(
     fun salio(id: String, cobro: Boolean, contenido: Contenido, totalCentavos: Long? = null): Salida {
         val n = actuales().siguiente
         val s = Salida(id, n, cobro, contenido, totalCentavos, caja())
-        cambiar { it.copy(sinRespuesta = it.sinRespuesta + s, siguiente = n + 1) }
+        cambiar { g ->
+            // De las negadas se guardan las últimas: las de antes ya no van a llegar.
+            val negadas = g.sinRespuesta.filter { it.negada }.takeLast(NEGADAS_GUARDADAS).map { it.n }.toSet()
+            g.copy(sinRespuesta = g.sinRespuesta.filter { !it.negada || it.n in negadas } + s, siguiente = n + 1)
+        }
         return s
     }
 
@@ -235,11 +245,15 @@ class IdsDeTicket(
         return suyas
     }
 
-    /** El servicio dijo que con ese Id no hay ninguna venta: lo que salió con él no se cobró. El ticket sigue con su Id. */
+    /**
+     * El servicio dijo que con ese Id no hay ninguna venta: lo que salió con él ya no está en duda (se devuelve lo que lo
+     * estaba). El ticket sigue con su Id, y lo que salió se guarda como [Salida.negada]: si esa llamada seguía en camino y se
+     * cobra después, el siguiente cobro con el mismo Id contesta esa venta y no cobra otra.
+     */
     @Synchronized
     fun noSeCobro(id: String): List<Salida> {
-        val suyas = actuales().sinRespuesta.filter { it.id == id }
-        cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.filterNot { it.id == id }) }
+        val suyas = actuales().sinRespuesta.filter { it.id == id && !it.negada }
+        cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.map { if (it.id == id) it.copy(negada = true) else it }) }
         return suyas
     }
 
@@ -249,7 +263,7 @@ class IdsDeTicket(
 
     /** Lo que salió sin respuesta en esta sucursal, por Id (por cada uno hay que preguntar), el más viejo primero. */
     @Synchronized
-    fun porPreguntar(): Map<String, List<Salida>> = actuales().sinRespuesta.filter { deAqui(it) }.groupBy { it.id }
+    fun porPreguntar(): Map<String, List<Salida>> = actuales().sinRespuesta.filter { deAqui(it) && !it.negada }.groupBy { it.id }
 
     /**
      * El ticket de ahora salió y no se sabe si llegó. Mientras, no se ofrece cambiar de sucursal: en la otra, el mismo Id
@@ -258,7 +272,12 @@ class IdsDeTicket(
     @Synchronized
     fun enDuda(): Boolean {
         val g = actuales()
-        return g.ticket != null && g.sinRespuesta.any { it.id == g.ticket }
+        return g.ticket != null && g.sinRespuesta.any { it.id == g.ticket && !it.negada }
+    }
+
+    companion object {
+        /** Cuántas salidas negadas ([Salida.negada]) se guardan: las más nuevas. */
+        const val NEGADAS_GUARDADAS = 20
     }
 }
 

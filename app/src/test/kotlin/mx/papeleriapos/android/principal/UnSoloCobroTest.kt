@@ -19,6 +19,7 @@ import mx.papeleriapos.android.caja.CobroHechoDto
 import mx.papeleriapos.android.caja.ConteoMandadoDto
 import mx.papeleriapos.android.caja.CotizacionDto
 import mx.papeleriapos.android.caja.EstadoDelCobroDto
+import mx.papeleriapos.android.caja.JsonDelPos
 import mx.papeleriapos.android.caja.NoSeMando
 import mx.papeleriapos.android.caja.RenglonMandado
 import mx.papeleriapos.android.caja.SolicitudCobrar
@@ -83,6 +84,16 @@ class UnSoloCobroTest {
         /** Los siguientes cobros que no llegan (no se cobra nada) ni contestan. */
         var noLlegan = 0
 
+        /** Los siguientes cobros que no contestan y siguen en camino: se cobran después, con [llegan]. */
+        var enCamino = 0
+        private val enEspera = ArrayList<SolicitudCobrar>()
+
+        /** Lo que seguía en camino llega y se cobra (si su Id no es ya una venta). */
+        fun llegan() {
+            enEspera.forEach { ventas.putIfAbsent(it.id, it) }
+            enEspera.clear()
+        }
+
         /** Mientras no se complete, el cobro no contesta (eleventa o la impresora tardando). */
         var soltar: CompletableDeferred<Unit>? = null
         var preguntar: (String) -> EstadoDelCobroDto = { throw NoSeMando("No está.", http = 404) }
@@ -113,6 +124,11 @@ class UnSoloCobroTest {
             cobros += solicitud
             if (noLlegan > 0) {
                 noLlegan--
+                throw NoSeMando("No contestó la caja principal.", sinRed = true)
+            }
+            if (enCamino > 0) {
+                enCamino--
+                enEspera += solicitud
                 throw NoSeMando("No contestó la caja principal.", sinRed = true)
             }
             val ya = ventas.containsKey(solicitud.id)
@@ -396,6 +412,89 @@ class UnSoloCobroTest {
         assertEquals(s.cobros[0].id, s.cobros[1].id)
         assertEquals(1, s.ventas.size)
         assertFalse(c.estado.value.cobrada!!.yaCobrada)
+    }
+
+    @Test
+    fun `tras un no del servicio, lo que seguia en camino y se cobro despues no se cobra otra vez`() = runTest(hilo) {
+        leer(cuaderno)
+        val s = Servicio().apply {
+            enCamino = 1
+            preguntar = ::comoLaRuta
+        }
+        val ids = ids()
+        val anotadas = ArrayList<VentaCobradaDto>()
+        val c = Cobrador(s, this, { null }, {}, ids, anotar = { anotadas += it }, alCobrarse = p::cobrado)
+        abrirYCobrar(c)
+        val id = s.cobros.single().id
+        p.cerrarHoja()
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo)
+        advanceUntilIdle()
+        assertEquals("Todavía no es venta: el servicio dice que no", listOf(id), s.preguntas)
+        assertFalse(ids.enDuda())
+        assertEquals("El ticket sigue con su Id", id, ids.ticket())
+
+        s.llegan() // el primer cobro seguía en camino y se cobra ahora
+        c.cobrar()
+        advanceUntilIdle()
+        assertEquals("Con el mismo Id, nunca uno nuevo", listOf(id, id), s.cobros.map { it.id })
+        assertEquals("Una sola venta", 1, s.ventas.size)
+        assertTrue(c.estado.value.cobrada!!.yaCobrada)
+        assertTrue(c.estado.value.cobradoExacto)
+        assertEquals(Hoja.Cobrado, p.hoja.value)
+        assertTrue(venta.value.renglones.isEmpty())
+        assertEquals("Se anota una vez", 1, anotadas.size)
+        assertTrue(ids.porPreguntar().isEmpty())
+    }
+
+    @Test
+    fun `tras un no del servicio y con el ticket cambiado, si lo de antes se cobro despues sale solo eso`() = runTest(hilo) {
+        leer(cuaderno)
+        val s = Servicio().apply {
+            enCamino = 1
+            preguntar = ::comoLaRuta
+        }
+        val ids = ids()
+        val c = cobrador(s, ids)
+        abrirYCobrar(c)
+        val id = s.cobros.single().id
+        p.cerrarHoja()
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo)
+        advanceUntilIdle()
+        assertFalse(ids.enDuda())
+
+        p.cerrarHoja()
+        leer(lapiz) // el cliente agrega otra cosa
+        s.llegan()
+        abrirYCobrar(c)
+        assertEquals("Con el mismo Id", id, s.cobros.last().id)
+        assertEquals(1, s.ventas.size)
+        assertTrue(c.estado.value.cobrada!!.yaCobrada)
+        assertTrue("Se sabe qué entró: lo de la salida con el total que cobró", c.estado.value.cobradoExacto)
+        assertEquals("Salió el cuaderno; el lápiz se queda", listOf(lapiz.clave), venta.value.renglones.map { it.codigo })
+
+        // Lo que quedó es otro cobro, con otro Id.
+        p.cerrarHoja()
+        abrirYCobrar(c)
+        assertEquals(2, s.ventas.size)
+        assertNotEquals(id, s.cobros.last().id)
+        assertTrue(venta.value.renglones.isEmpty())
+    }
+
+    @Test
+    fun `de lo que el servicio nego se guardan solo las ultimas salidas`() {
+        val ids = ids()
+        repeat(IdsDeTicket.NEGADAS_GUARDADAS + 5) { i ->
+            ids.salio("negado-$i", cobro = true, Contenido(), 100)
+            ids.noSeCobro("negado-$i")
+        }
+        ids.salio("otro", cobro = true, Contenido(), 100)
+        val guardado = IdsDeTicket(leer = { disco }, guardar = {})
+        assertEquals(listOf("otro"), guardado.porPreguntar().keys.toList())
+        val negadas = JsonDelPos.decodeFromString(IdsGuardados.serializer(), disco!!).sinRespuesta.filter { it.negada }
+        assertEquals(IdsDeTicket.NEGADAS_GUARDADAS, negadas.size)
+        assertEquals("Las más nuevas", "negado-${IdsDeTicket.NEGADAS_GUARDADAS + 4}", negadas.last().id)
     }
 
     @Test
