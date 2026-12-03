@@ -296,6 +296,14 @@ fun HojaCobrar(
         }
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Lo que se sabe de un cobro de antes que no contestó: no detiene el cobro.
+                estado.nota?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("cobro-nota"),
+                    )
+                }
                 estado.error?.let {
                     Text(
                         it,
@@ -370,6 +378,10 @@ fun HojaCobrado(
     impresion: ImpresionDto? = venta.impresion,
     imprimiendo: Boolean = false,
     errorDeImpresion: String? = null,
+    /** Los artículos que siguen en el ticket: se escanearon mientras se cobraba y no entraron en esta venta. */
+    quedan: Int = 0,
+    /** false: no se supo qué parte del ticket entró en esta venta ([EstadoCobro.cobradoExacto]). */
+    exacto: Boolean = true,
     alImprimir: () -> Unit = {},
     alCerrar: () -> Unit,
 ) {
@@ -400,6 +412,17 @@ fun HojaCobrado(
             )
             if (venta.yaCobrada) {
                 Text("Ese ticket ya se había cobrado: no se cobró otra vez.", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            }
+            // Lo escaneado mientras se cobraba sigue en el ticket (auditoría 2, A5-02): es el ticket que sigue.
+            if (quedan > 0) {
+                Text(
+                    if (exacto) "En el ticket ${if (quedan == 1) "queda 1 artículo que no entró" else "quedan $quedan artículos que no entraron"} en este cobro."
+                    else "Revisa el ticket con el cliente: no se sabe qué parte ya entró en esta venta.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("cobrado-quedan"),
+                )
             }
             if (enEfectivo && venta.cambioCentavos > 0) {
                 Text("Cambio", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

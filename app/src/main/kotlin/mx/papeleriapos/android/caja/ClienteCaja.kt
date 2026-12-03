@@ -84,6 +84,10 @@ class ClienteCaja(private val base: OkHttpClient = clienteBase(), private val ms
     suspend fun cobrar(direccion: Direccion, llave: String, cajaId: String, solicitud: SolicitudCobrar): VentaCobradaDto =
         pedir(direccion, "api/cajas/$cajaId/cobrar", llave, MS_COBRAR, cuerpo = JsonDelPos.encodeToString(SolicitudCobrar.serializer(), solicitud))
 
+    /** `GET /api/cajas/{id}/cobrar/{ticketId}`: si el ticket con ese Id ya es una venta. Un POS de antes contesta 404. */
+    suspend fun estadoDelCobro(direccion: Direccion, llave: String, cajaId: String, id: String): EstadoDelCobroDto =
+        pedir(direccion, "api/cajas/$cajaId/cobrar/$id", llave, msRespuesta)
+
     /** `POST /api/cajas/{id}/ventas/{ventaId}/imprimir`: el ticket de una venta ya cobrada. Que no salga no es un error: lo dice. */
     suspend fun imprimirVenta(direccion: Direccion, llave: String, cajaId: String, ventaId: String, solicitud: SolicitudImprimir): ImpresionDto =
         pedir(direccion, "api/cajas/$cajaId/ventas/$ventaId/imprimir", llave, MS_COBRAR, cuerpo = JsonDelPos.encodeToString(SolicitudImprimir.serializer(), solicitud))

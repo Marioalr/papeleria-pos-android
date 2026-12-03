@@ -193,6 +193,30 @@ class HojaCobrarTest {
     }
 
     @Test
+    fun `lo que se sabe de un cobro de antes se dice sin detener el cobro`() {
+        abrir(listo.copy(nota = Cobrador.EN_DUDA))
+        compose.onNodeWithTag("cobro-nota").assertTextEquals(Cobrador.EN_DUDA)
+        pasarElRebote()
+        compose.onNodeWithTag("cobrar-ahora").assertIsEnabled().performClick()
+        assertEquals(1, cobros)
+    }
+
+    @Test
+    fun `cobrado dice lo que quedo en el ticket sin cobrar`() {
+        val venta = VentaCobradaDto(id = "v", folio = "7", caja = "Caja 1", totalCentavos = 4600, cobradoCentavos = 4600)
+        val quedan = mutableStateOf(1)
+        val exacto = mutableStateOf(true)
+        compose.setContent { TemaEscaner(oscuro = false) { HojaCobrado(venta, quedan = quedan.value, exacto = exacto.value) {} } }
+        compose.onNodeWithTag("cobrado-quedan").assertTextEquals("En el ticket queda 1 artículo que no entró en este cobro.")
+        quedan.value = 3
+        compose.onNodeWithTag("cobrado-quedan").assertTextEquals("En el ticket quedan 3 artículos que no entraron en este cobro.")
+        exacto.value = false
+        compose.onNodeWithTag("cobrado-quedan").assertTextEquals("Revisa el ticket con el cliente: no se sabe qué parte ya entró en esta venta.")
+        quedan.value = 0
+        compose.onNodeWithTag("cobrado-quedan").assertDoesNotExist()
+    }
+
+    @Test
     fun `cobrado dice si se pidio el ticket`() {
         val venta = VentaCobradaDto(folio = "A-000124", caja = "Caja 1", articulos = 1.0, cobradoCentavos = 2300, cobros = listOf(CobroHechoDto(1, 2300)))
         var pidio by mutableStateOf(true)

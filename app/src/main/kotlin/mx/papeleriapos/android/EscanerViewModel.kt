@@ -16,6 +16,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -107,8 +108,18 @@ class EscanerViewModel(
      */
     val piso = Piso(listas.venta, listas.conteo, PreferenciasPiso(prefs), ModoApp.deNucleo(_config.value.modo))
 
-    /** El Id de cada ticket, el mismo al mandarlo y al cobrarlo: uno que se mandó y luego se cobra aquí es la misma venta. */
-    private val idsDeTicket = IdsDeTicket()
+    /**
+     * El Id de cada ticket, el mismo al mandarlo y al cobrarlo: uno que se mandó y luego se cobra aquí es la misma venta. Se
+     * guarda en el disco con lo que salió sin respuesta (auditoría 2, A5-01): si Android cierra la app, el ticket sigue con
+     * su Id y el cobro de antes, en duda.
+     */
+    private val idsDeTicket = app.getSharedPreferences(ARCHIVO_MANDAR, Context.MODE_PRIVATE).let { p ->
+        IdsDeTicket(
+            leer = { p.getString(IDS_DEL_TICKET, null) },
+            guardar = { texto -> p.edit().putString(IDS_DEL_TICKET, texto).commit() },
+            caja = { Conexion.del(app).estado.value.alta?.caja?.id },
+        )
+    }
 
     /** «¿A qué caja?»: manda el ticket con la llave del alta; recuerda la última caja usada. */
     val mandador: Mandador by lazy {
@@ -168,6 +179,7 @@ class EscanerViewModel(
             ids = idsDeTicket,
             imprimirDeFabrica = { piso.imprimirTicket.value },
             ajustarImpresiones = piso::impresionesAjustadas,
+            alCobrarse = piso::cobrado,
             anotar = { venta ->
                 // En la sucursal en que se cobró (la caja de este celular en ella), fuera del hilo principal.
                 conexion.estado.value.alta?.caja?.id?.let { caja -> viewModelScope.launch(Dispatchers.IO) { registroDeCobros.anotar(caja, venta) } }
@@ -222,6 +234,15 @@ class EscanerViewModel(
             Entrada.bloqueada.collect {
                 piso.bloqueada = it
                 configurarControlador()
+            }
+        }
+        // El ticket que se vacía (sin cobrarse: «Empezar otro ticket», o quitando todo) es otro: el siguiente lleva otro Id. Solo
+        // al pasar de algo a nada: al abrir, la lista llega vacía antes de leerse del disco.
+        viewModelScope.launch {
+            var conAlgo = false
+            combine(_venta, piso.impresiones) { v, i -> v.renglones.isNotEmpty() || !i.vacio }.distinctUntilChanged().collect { algo ->
+                if (conAlgo && !algo) idsDeTicket.vaciado()
+                conAlgo = algo
             }
         }
         // Cada copia nueva del catálogo (o la herramienta de productos de prueba) llega a la pantalla.
@@ -477,6 +498,9 @@ private fun deLaSucursal(llave: String, conexion: Conexion): String =
 private const val ULTIMA_CAJA = "ultima-caja"
 private const val ULTIMA_CAJA_COBRO = "ultima-caja-cobro"
 private const val ULTIMA_CAJA_CONTEO = "ultima-caja-conteo"
+
+/** El Id del ticket y lo que salió sin respuesta ([IdsDeTicket]), en JSON. */
+private const val IDS_DEL_TICKET = "ticket-ids"
 
 /** El id de la lista de conteo que se está mandando y la firma de esa lista ([IdDeConteo]). */
 private const val ID_CONTEO = "conteo-id"

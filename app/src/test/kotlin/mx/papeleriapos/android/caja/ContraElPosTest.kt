@@ -190,6 +190,54 @@ class ContraElPosTest {
         }
     }
 
+    /**
+     * Preguntar si un ticket ya se cobró (auditoría 2, A5-01), contra el servicio de verdad. Un POS sin la ruta (1.0.157 y
+     * los de antes) contesta 404 sin código: con eso la app no concluye nada. Con la ruta, dice que no y, ya cobrado, la
+     * venta como la contesta el cobro repetido. Para cobrar necesita una caja con turno abierto.
+     */
+    @Test
+    fun `preguntar si un ticket ya se cobro se entiende tal cual, y un POS sin la ruta contesta 404`() = runBlocking {
+        assumeTrue("Sin POS_URL no corre", url != null)
+        val direccion = RedLocal.direccionDe(url!!)!!
+        val cliente = ClienteCaja()
+        val sucursal = cliente.opcionesDeAlta(direccion, usuario, pin)[0]
+        val alta = cliente.darDeAlta(direccion, SolicitudAltaCaja(usuario, pin, sucursal.id, null, "Celular de prueba", Conexion.seriePropuesta(sucursal.cajas), "Prueba JVM"))
+        val celular = alta.caja.id
+        val id = UUID.randomUUID().toString()
+        val antes = try {
+            cliente.estadoDelCobro(direccion, alta.llave, celular, id)
+        } catch (e: ErrorDelPos) {
+            println("POS sin la ruta: ${e.http} ${e.codigo}: ${e.message}")
+            assertEquals(404, e.http)
+            assertNull(e.codigo)
+            null
+        }
+        if (antes == null) return@runBlocking
+        println("Antes de cobrar: $antes")
+        assertEquals(EstadoDelCobroDto(id, cobrado = false), antes.copy(id = antes.id.lowercase()))
+
+        val conTurno = cliente.paraMandar(direccion, alta.llave, celular).filter { it.turnoAbierto }
+        assumeTrue("Sin una caja con turno abierto no se puede cobrar", conTurno.isNotEmpty())
+        val productos = ProductosDeLaCopia.armar(Copia.dePaquete(cliente.paquete(direccion, alta.llave, celular), System.currentTimeMillis()))
+        val producto = productos.productos.first { it.cobro != null && it.base == null && it.precio in 100..50_000 && it.promocion == null }
+        val ticket = ListaLecturas().agregarDelCatalogo(producto.clave, 1L, cantidad = 2)
+        val total = totalDe(ticket, productos)
+        val venta = cliente.cobrar(
+            direccion, alta.llave, celular,
+            SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, Efectivo.aCobrar(total))), caja = conTurno[0].id, totalVisto = total, imprimir = false),
+        )
+        val despues = cliente.estadoDelCobro(direccion, alta.llave, celular, id)
+        println("Ya cobrado: cobrado ${despues.cobrado}, folio ${despues.venta?.folio}, ticket ${despues.venta?.impresion}")
+        assertEquals(true, despues.cobrado)
+        val v = despues.venta!!
+        assertTrue(v.yaCobrada)
+        assertEquals(Triple(venta.folio, venta.totalCentavos, venta.cobradoCentavos), Triple(v.folio, v.totalCentavos, v.cobradoCentavos))
+        assertEquals("Sin pedirlo, su ticket no ha salido", "no-pedida", v.impresion?.estado)
+        // Preguntar no cobró otra: el cobro repetido sigue contestando la misma.
+        assertEquals(venta.folio, cliente.cobrar(direccion, alta.llave, celular,
+            SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, Efectivo.aCobrar(total))), caja = conTurno[0].id, totalVisto = total)).folio)
+    }
+
     /** La foto del producto (docs/celular-como-caja.md del POS, paso 12), contra el servicio de verdad: con la llave del celular. */
     @Test
     fun `poner, ver, bajar y quitar la foto de un producto se entienden tal cual`() = runBlocking {

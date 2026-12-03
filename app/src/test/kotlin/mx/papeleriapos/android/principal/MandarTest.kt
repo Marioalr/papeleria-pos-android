@@ -111,7 +111,7 @@ class MandarTest {
         assertTrue(m.estado.value.puedeMandar)
 
         var aviso: String? = null
-        m.mandar(ticket(), catalogo) { aviso = it }
+        m.mandar(ticket(), catalogo) { t, _ -> aviso = t }
         assertTrue(m.estado.value.mandando)
         assertFalse("Mientras manda, no otra vez", m.estado.value.puedeMandar)
         advanceUntilIdle()
@@ -121,25 +121,27 @@ class MandarTest {
     }
 
     @Test
-    fun `si no llego el mismo ticket va con el mismo Id y si cambia con otro`() = runTest(hilo) {
+    fun `si no llego el mismo ticket va con el mismo Id aunque cambie`() = runTest(hilo) {
         val canal = Canal()
         canal.respuesta = { throw NoSeMando("La Caja 2 no lo recogió: revisa que tenga la venta abierta y vuelve a mandarlo.", "caja-no-recibe") }
         val m = mandador(canal)
         m.cargar()
         advanceUntilIdle()
         var aviso: String? = null
-        m.mandar(ticket(), catalogo) { aviso = it }
+        m.mandar(ticket(), catalogo) { t, _ -> aviso = t }
         advanceUntilIdle()
         assertNull("El ticket se queda en el celular", aviso)
         assertEquals("La Caja 2 no lo recogió: revisa que tenga la venta abierta y vuelve a mandarlo.", m.estado.value.error)
 
-        m.mandar(ticket(), catalogo) { aviso = it }
+        m.mandar(ticket(), catalogo) { t, _ -> aviso = t }
         advanceUntilIdle()
         assertEquals(canal.mandadas[0].id, canal.mandadas[1].id)
 
-        m.mandar(ticket().masUno(ticket().renglones[0].id, 9L), catalogo) { aviso = it }
+        // El mismo ticket con uno más: el mismo Id (auditoría 2, A5-01). Lo que cambia el Id es que el ticket se cobre, lo
+        // guarde una caja o se vacíe.
+        m.mandar(ticket().masUno(ticket().renglones[0].id, 9L), catalogo) { t, _ -> aviso = t }
         advanceUntilIdle()
-        assertNotEquals(canal.mandadas[1].id, canal.mandadas[2].id)
+        assertEquals(canal.mandadas[1].id, canal.mandadas[2].id)
     }
 
     @Test
@@ -158,11 +160,11 @@ class MandarTest {
         m.cargar()
         advanceUntilIdle()
         var aviso: String? = null
-        m.mandar(ticket(), catalogo) { aviso = it }
+        m.mandar(ticket(), catalogo) { t, _ -> aviso = t }
         advanceUntilIdle()
         assertTrue(m.estado.value.error!!.startsWith("La Caja 2 lo recogió pero no alcanzó a confirmar"))
         assertNull(aviso)
-        m.mandar(ticket(), catalogo) { aviso = it }
+        m.mandar(ticket(), catalogo) { t, _ -> aviso = t }
         advanceUntilIdle()
         assertEquals(canal.mandadas[0].id, canal.mandadas[1].id)
         assertEquals("Enviado a Caja 2 · 3 art. · \$65.00", aviso)

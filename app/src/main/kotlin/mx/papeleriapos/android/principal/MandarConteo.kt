@@ -16,6 +16,7 @@ import mx.papeleriapos.android.caja.RenglonContado
 import mx.papeleriapos.android.caja.SolicitudMandarConteo
 import mx.papeleriapos.android.catalogo.CatalogoDeProductos
 import mx.papeleriapos.android.lista.ListaLecturas
+import mx.papeleriapos.android.lista.Renglon
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,7 +52,8 @@ fun utc(ms: Long): String =
 
 /**
  * El id de la lista que se está mandando, guardado con ella (en el disco: sobrevive a que Android cierre la app). La misma
- * lista mandada otra vez lleva el mismo id (si la respuesta se perdió, el POS no la duplica); si la lista cambió, otro.
+ * lista mandada otra vez lleva el mismo id (si la respuesta se perdió, el POS no la duplica), en el orden que sea (tocar un
+ * renglón lo sube; auditoría 2, A5-03); si la lista cambió, otro: el POS guarda cada lista como llegó.
  * [leer], [guardar] y [borrar]: el id y la firma de la lista con que se dio.
  */
 class IdDeConteo(
@@ -62,7 +64,7 @@ class IdDeConteo(
 ) {
     @Synchronized
     fun de(renglones: List<RenglonContado>): String {
-        val firma = renglones.joinToString(";") { "${it.varianteId}|${it.presentacionId}|${it.codigo}|${it.cantidadMilesimas}" }
+        val firma = renglones.map { "${it.varianteId}|${it.presentacionId}|${it.codigo}|${it.cantidadMilesimas}" }.sorted().joinToString(";")
         leer()?.takeIf { it.second == firma }?.let { return it.first }
         return nuevoId().also { guardar(it, firma) }
     }
@@ -113,8 +115,12 @@ class Contador(
 
     private var trabajo: Job? = null
 
-    /** Al abrir la hoja (y con «Volver a buscar»): pide las cajas. */
+    /**
+     * Al abrir la hoja (y con «Volver a buscar»): pide las cajas. Mientras se manda, nada: la hoja enseña el envío, que sigue
+     * aunque se haya cerrado y vuelto a abrir.
+     */
     fun cargar() {
+        if (_estado.value.mandando) return
         trabajo?.cancel()
         _estado.update { it.copy(cajas = null, error = null, mandando = false, otraSucursal = false) }
         trabajo = alcance.launch {
@@ -140,10 +146,11 @@ class Contador(
     fun elegir(id: String) = _estado.update { if (it.mandando) it else it.copy(elegida = id, error = null) }
 
     /**
-     * Manda [conteo] a la caja elegida. Si el POS la recibió, [alMandar] con lo que contestó (la pantalla vacía el conteo y
-     * lo dice); si no, el error se queda en la hoja y el conteo, en el celular.
+     * Manda [conteo] a la caja elegida. Si el POS la recibió, [alMandar] con lo que contestó y los renglones que se mandaron
+     * (la pantalla quita esos del conteo, salvo los que se volvieron a contar mientras tanto, y lo dice); si no, el error se
+     * queda en la hoja y el conteo, en el celular.
      */
-    fun mandar(conteo: ListaLecturas, catalogo: CatalogoDeProductos, alMandar: (ConteoMandadoDto) -> Unit) {
+    fun mandar(conteo: ListaLecturas, catalogo: CatalogoDeProductos, alMandar: (ConteoMandadoDto, List<Renglon>) -> Unit) {
         val e = _estado.value
         val caja = e.cajaElegida ?: return
         if (!e.puedeMandar) return
@@ -153,6 +160,8 @@ class Contador(
             return
         }
         val ahora = reloj()
+        // Lo que va, como está ahora en el conteo (los artículos comunes no van).
+        val mandados = conteo.renglones.filter { it.comunCentavos == null }
         val solicitud = SolicitudMandarConteo(
             id = ids.de(renglones),
             destino = caja.id,
@@ -168,7 +177,7 @@ class Contador(
                 guardarUltima(caja.id)
                 ids.olvidar()
                 _estado.update { it.copy(mandando = false) }
-                alMandar(r)
+                alMandar(r, mandados)
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: NoSeMando) {

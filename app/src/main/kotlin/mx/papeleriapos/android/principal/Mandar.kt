@@ -8,18 +8,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import mx.papeleriapos.android.botonrapido.SIN_CONEXION_MANDAR
 import mx.papeleriapos.android.caja.CajaParaMandarDto
 import mx.papeleriapos.android.caja.CanalDeMandar
+import mx.papeleriapos.android.caja.JsonDelPos
 import mx.papeleriapos.android.caja.NoSeMando
 import mx.papeleriapos.android.caja.RenglonMandado
 import mx.papeleriapos.android.caja.SolicitudMandarTicket
 import mx.papeleriapos.android.caja.TicketMandadoDto
+import mx.papeleriapos.android.caja.VentaCobradaDto
 import mx.papeleriapos.android.catalogo.ARTICULO_COMUN
 import mx.papeleriapos.android.catalogo.CatalogoDeProductos
 import mx.papeleriapos.android.lista.ListaLecturas
+import mx.papeleriapos.android.lista.Renglon
 import mx.papeleriapos.android.catalogo.pesos
 import mx.papeleriapos.android.impresiones.ImpresionesDelTicket
+import mx.papeleriapos.escaner.nucleo.Simbologia
 import java.util.UUID
 
 /*
@@ -72,63 +77,219 @@ fun renglonesParaMandar(ticket: ListaLecturas, catalogo: CatalogoDeProductos): L
     }
 
 /**
- * El Id de cada ticket, uno nuevo por ticket: el mismo ticket mandado o cobrado otra vez lleva el mismo (si la respuesta se
- * perdió, la caja no lo recibe ni lo cobra dos veces; y uno que se mandó y luego se cobra en el celular es la misma venta);
- * si el ticket cambia, otro. Lo comparten [Mandador] y [Cobrador].
+ * Un renglón como salió del celular (cobrado, o mandado a una caja), para quitarlo del ticket cuando conteste: por su
+ * [Renglon.id] se sabe si sigue en el ticket aunque se haya movido, y lo escaneado después (otro renglón) no se toca.
  */
-class IdsDeTicket(private val nuevoId: () -> String = { UUID.randomUUID().toString() }) {
-    /** Lo que llevaba el ticket ([LoQueLleva], o solo sus renglones) y su Id. */
-    private var intento: Pair<Any, String>? = null
+@Serializable
+data class Pieza(
+    val renglon: Long,
+    val codigo: String,
+    val cantidad: Int,
+    val clave: String? = null,
+    val comunCentavos: Long? = null,
+    /** La de su última suma ([Renglon.hora]): un renglón con la misma es ese mismo, que regresó con «Deshacer». */
+    val hora: Long = 0,
+) {
+    fun comoRenglon(): Renglon = Renglon(renglon, codigo, Simbologia.OTRA, cantidad, hora, clave, comunCentavos = comunCentavos)
 
-    /** El Id que salió (a cobrar o a mandar) y no contestó: no se sabe si llegó. */
-    private var sinRespuesta: String? = null
+    /** El mismo renglón, tal cual (su número, su código y su hora). */
+    fun esIgualA(r: Renglon): Boolean = r.id == renglon && r.codigo == codigo && r.hora == hora
 
-    @Synchronized
-    fun de(lleva: Any): String =
-        intento?.takeIf { it.first == lleva }?.second ?: nuevoId().also { intento = lleva to it }
+    /** Lo que hace que dos tickets lleven lo mismo, sin importar el orden ni el número del renglón. */
+    internal val que: String get() = comunCentavos?.let { "comun:$it" } ?: (clave ?: codigo)
+}
+
+/** Lo que llevaba el ticket al salir: sus renglones y sus impresiones. */
+@Serializable
+data class Contenido(val piezas: List<Pieza> = emptyList(), val delModulo: List<String> = emptyList(), val deControlPrint: List<Long> = emptyList()) {
+    val vacio: Boolean get() = piezas.isEmpty() && delModulo.isEmpty() && deControlPrint.isEmpty()
+    val articulos: Int get() = piezas.sumOf { it.cantidad }
+
+    /** Lleva lo mismo que [otro], en cualquier orden: el mismo ticket escaneado otra vez o regresado con «Deshacer». */
+    fun mismoQue(otro: Contenido): Boolean = firma() == otro.firma()
+
+    private fun firma() = Triple(
+        piezas.groupBy { it.que }.mapValues { (_, p) -> p.sumOf { it.cantidad } },
+        delModulo.map { it.lowercase() }.toSet(),
+        deControlPrint.toSet(),
+    )
+
+    /** Lo que está en los dos (el mismo renglón, con la menor cantidad): lo que de seguro salió, sea cual sea de los dos. */
+    fun comun(otro: Contenido): Contenido {
+        val suyas = otro.piezas.associateBy { it.renglon to it.codigo }
+        return Contenido(
+            piezas.mapNotNull { p -> suyas[p.renglon to p.codigo]?.let { o -> p.copy(cantidad = minOf(p.cantidad, o.cantidad)) } },
+            delModulo.filter { d -> otro.delModulo.any { it.equals(d, ignoreCase = true) } },
+            deControlPrint.filter { it in otro.deControlPrint },
+        )
+    }
+
+    companion object {
+        fun de(ticket: ListaLecturas, impresiones: ImpresionesDelTicket = ImpresionesDelTicket.NINGUNA): Contenido = Contenido(
+            ticket.renglones.map { Pieza(it.id, it.codigo, it.cantidad, it.clave, it.comunCentavos, it.hora) },
+            impresiones.delModulo.orEmpty(),
+            impresiones.controlPrint.orEmpty().map { it.id },
+        )
+    }
+}
+
+/**
+ * Un cobro o un envío a una caja que salió con ese [id] y no contestó: no se sabe si llegó. Se guarda antes de mandarlo (si
+ * Android cierra la app a media llamada, también queda).
+ */
+@Serializable
+data class Salida(
+    val id: String,
+    /** El número de esta salida, para quitar justo esa cuando contesta. */
+    val n: Long,
+    /** Un cobro; si no, se mandó a una caja. */
+    val cobro: Boolean,
+    val contenido: Contenido,
+    /** Lo que el celular le enseñó al cliente al cobrar: el servicio solo cobra con ese total ([mx.papeleriapos.android.caja.SolicitudCobrar.totalVisto]). */
+    val totalCentavos: Long? = null,
+    /** La caja de este celular en la sucursal donde salió: solo esa sucursal sabe si se cobró. */
+    val caja: String? = null,
+)
+
+/** Lo que se guarda en el disco: el Id del ticket de ahora y lo que salió sin respuesta. */
+@Serializable
+data class IdsGuardados(val ticket: String? = null, val sinRespuesta: List<Salida> = emptyList(), val siguiente: Long = 1)
+
+/**
+ * El Id del ticket (auditoría 2, A5-01): uno por ticket, guardado en el disco con él. No depende del orden ni de lo que
+ * lleva: el mismo ticket mandado o cobrado otra vez lleva el mismo (si la respuesta se perdió, el servicio no lo cobra dos
+ * veces; y uno que se mandó y luego se cobra en el celular es la misma venta). Cambia solo cuando el ticket se cobra (o se
+ * lo queda una caja) o se vacía. Lo comparten [Mandador] y [Cobrador].
+ *
+ * También guarda lo que salió con cada Id y no contestó ([Salida]): antes de usar otro Id, [Cobrador] pregunta al servicio
+ * por esos; y cuando uno resulta cobrado, con esto se sabe qué quitar del ticket.
+ *
+ * @param leer y [guardar]: el texto en el disco (null: nada).
+ * @param caja la caja de este celular en la sucursal en uso.
+ */
+class IdsDeTicket(
+    private val leer: () -> String? = { null },
+    private val guardar: (String?) -> Unit = {},
+    private val caja: () -> String? = { null },
+    private val nuevoId: () -> String = { UUID.randomUUID().toString() },
+) {
+    private var guardados: IdsGuardados? = null
+
+    private fun actuales(): IdsGuardados = guardados ?: try {
+        leer()?.let { JsonDelPos.decodeFromString(IdsGuardados.serializer(), it) } ?: IdsGuardados()
+    } catch (e: Exception) {
+        IdsGuardados()
+    }.also { guardados = it }
+
+    private fun cambiar(cambio: (IdsGuardados) -> IdsGuardados) {
+        val antes = actuales()
+        val ahora = cambio(antes)
+        if (ahora == antes) return
+        guardados = ahora
+        guardar(JsonDelPos.encodeToString(IdsGuardados.serializer(), ahora))
+    }
+
+    /** La caja de ahora, si [s] salió en otra sucursal: ahí no se puede preguntar por ella. */
+    private fun deAqui(s: Salida): Boolean = s.caja == null || caja()?.let { s.caja.equals(it, ignoreCase = true) } ?: true
 
     /**
-     * El cobro no pasó (409 de las impresiones: no se cobró nada) y el ticket se ajustó a [ahora]: sigue con el mismo Id,
-     * como pide el servicio.
+     * El Id del ticket que lleva [contenido]. Si todavía no tiene (es nuevo, o se vació), uno nuevo; pero si trae un renglón
+     * tal cual de algo que salió sin respuesta en esta sucursal (el ticket regresó con «Deshacer»), es ese ticket: su Id. Un
+     * ticket escaneado otra vez, aunque lleve lo mismo, es otro (puede ser otro cliente): antes de cobrarlo, [Cobrador]
+     * pregunta por el anterior y lo dice.
      */
     @Synchronized
-    fun seguirCon(antes: Any, ahora: Any) {
-        val i = intento ?: return
-        if (i.first == antes) intento = ahora to i.second
+    fun delTicket(contenido: Contenido): String {
+        actuales().ticket?.let { return it }
+        val renglones = contenido.piezas.map(Pieza::comoRenglon)
+        val id = actuales().sinRespuesta.lastOrNull { s -> deAqui(s) && s.contenido.piezas.any { p -> renglones.any(p::esIgualA) } }?.id ?: nuevoId()
+        cambiar { it.copy(ticket = id) }
+        return id
     }
 
-    /** El ticket ya llegó a donde iba (o ya se cobró): el siguiente es otro. */
+    /** El Id del ticket de ahora; null si todavía no tiene. */
     @Synchronized
-    fun olvidar() {
-        intento = null
-        sinRespuesta = null
+    fun ticket(): String? = actuales().ticket
+
+    /** [contenido] sale con [id] (a cobrar o a mandar): se anota antes de mandarlo, porque puede no contestar. */
+    @Synchronized
+    fun salio(id: String, cobro: Boolean, contenido: Contenido, totalCentavos: Long? = null): Salida {
+        val n = actuales().siguiente
+        val s = Salida(id, n, cobro, contenido, totalCentavos, caja())
+        cambiar { it.copy(sinRespuesta = it.sinRespuesta + s, siguiente = n + 1) }
+        return s
     }
 
-    /** Ese Id salió y no contestó: pudo haberse cobrado (o quedado en una espera) en la caja principal de ahora. */
+    /** [salida] contestó sin cobrar nada (el servicio la rechazó): ya no está en duda. Las otras con su Id siguen. */
     @Synchronized
-    fun quedoSinRespuesta(id: String) {
-        sinRespuesta = id
+    fun contesto(salida: Salida) = cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.filterNot { it.n == salida.n }) }
+
+    /**
+     * Ese Id ya no es del celular: es una venta, o lo guardó una caja en su espera. Lo que salió con él deja de estar en duda
+     * (se devuelve, para saber qué se cobró) y, si era el del ticket, el siguiente es otro.
+     */
+    @Synchronized
+    fun cerrar(id: String): List<Salida> {
+        val suyas = actuales().sinRespuesta.filter { it.id == id }
+        cambiar { g -> g.copy(ticket = g.ticket.takeUnless { it == id }, sinRespuesta = g.sinRespuesta.filterNot { it.id == id }) }
+        return suyas
     }
+
+    /** El servicio dijo que con ese Id no hay ninguna venta: lo que salió con él no se cobró. El ticket sigue con su Id. */
+    @Synchronized
+    fun noSeCobro(id: String): List<Salida> {
+        val suyas = actuales().sinRespuesta.filter { it.id == id }
+        cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.filterNot { it.id == id }) }
+        return suyas
+    }
+
+    /** El ticket se vació: el siguiente es otro. Lo que salió sin respuesta se queda, para preguntar por ello. */
+    @Synchronized
+    fun vaciado() = cambiar { it.copy(ticket = null) }
+
+    /** Lo que salió sin respuesta en esta sucursal, por Id (por cada uno hay que preguntar), el más viejo primero. */
+    @Synchronized
+    fun porPreguntar(): Map<String, List<Salida>> = actuales().sinRespuesta.filter { deAqui(it) }.groupBy { it.id }
 
     /**
      * El ticket de ahora salió y no se sabe si llegó. Mientras, no se ofrece cambiar de sucursal: en la otra, el mismo Id
      * es otra venta y se cobraría dos veces.
      */
     @Synchronized
-    fun enDuda(lleva: Any? = null): Boolean {
-        val i = intento ?: return false
-        return sinRespuesta != null && i.second == sinRespuesta && (lleva == null || i.first == lleva)
+    fun enDuda(): Boolean {
+        val g = actuales()
+        return g.ticket != null && g.sinRespuesta.any { it.id == g.ticket }
     }
 }
 
 /**
- * Lo que hace a un ticket el mismo para su Id: sus renglones y sus impresiones. Las de Control Print van por su número: con
- * un precio nuevo (el 409 al cobrar) sigue siendo el mismo ticket.
+ * Lo que se cobró de un ticket, para quitarlo de él: lo que salió con ese Id. Con varias salidas con el mismo Id y otro
+ * contenido (se cambió el ticket después de un cobro sin respuesta), la que tiene el total que cobró el servicio; si no se
+ * puede saber, lo que llevan todas ([exacto] false: la pantalla pide revisar el ticket).
  */
-data class LoQueLleva(val renglones: List<RenglonMandado>, val delModulo: List<String> = emptyList(), val deControlPrint: List<Long> = emptyList()) {
+data class LoCobrado(
+    val venta: VentaCobradaDto,
+    val contenido: Contenido,
+    val exacto: Boolean = true,
+    /** Era el ticket que está en pantalla: la hoja pasa a «Cobrado». Si no (uno de antes), solo sale lo suyo. */
+    val ensenar: Boolean = true,
+    /**
+     * Salió de un ticket que ya se vació (y la app pudo haberse cerrado desde entonces): solo sale un renglón que sigue tal
+     * cual (regresó con «Deshacer»), no otro que tomó su número.
+     */
+    val soloIdenticos: Boolean = false,
+) {
     companion object {
-        fun de(renglones: List<RenglonMandado>, impresiones: ImpresionesDelTicket): LoQueLleva =
-            LoQueLleva(renglones, impresiones.delModulo.orEmpty(), impresiones.controlPrint.orEmpty().map { it.id })
+        fun de(venta: VentaCobradaDto, salidas: List<Salida>, ensenar: Boolean = true): LoCobrado {
+            val porTotal = salidas.filter { it.totalCentavos == venta.totalCentavos }
+            val candidatas = porTotal.ifEmpty { salidas.filter { it.totalCentavos == null } }
+            if (candidatas.isEmpty()) return LoCobrado(venta, Contenido(), exacto = false, ensenar = ensenar, soloIdenticos = !ensenar)
+            val primera = candidatas.first().contenido
+            return LoCobrado(
+                venta, candidatas.map { it.contenido }.reduce { a, b -> a.comun(b) },
+                exacto = candidatas.all { it.contenido.mismoQue(primera) }, ensenar = ensenar, soloIdenticos = !ensenar,
+            )
+        }
     }
 }
 
@@ -147,9 +308,16 @@ data class EstadoMandar(
 }
 
 /**
+ * El servicio contestó que no: un rechazo con su código, o una ruta que no tiene (un POS de antes). Con eso no se cobró ni
+ * se guardó nada. Lo demás (sin red, o un error suyo sin código) puede haber llegado: queda en duda.
+ */
+internal val NoSeMando.rechazado: Boolean
+    get() = (codigo != null && http != null && http in 400..499) || (http == 404 && codigo == null)
+
+/**
  * La hoja «¿A qué caja?»: pide las cajas, deja elegida la última usada (si tiene la venta abierta; si no, la única que la
- * tenga) y manda. El mismo ticket mandado otra vez lleva el mismo Id (si la respuesta se perdió, la caja no lo recibe dos
- * veces); si el ticket cambia, otro.
+ * tenga) y manda. El ticket va con su Id ([IdsDeTicket]): mandado otra vez (si la respuesta se perdió) la caja no lo recibe
+ * dos veces, y cobrarlo después en el celular es la misma venta.
  *
  * @param ultima la caja que se usó la última vez (en el disco); [guardarUltima] la guarda.
  */
@@ -166,8 +334,12 @@ class Mandador(
 
     private var trabajo: Job? = null
 
-    /** Al abrir la hoja (y con «Volver a buscar»): pide las cajas. */
+    /**
+     * Al abrir la hoja (y con «Volver a buscar»): pide las cajas. Mientras se manda, nada: la hoja enseña el envío, que
+     * sigue aunque se haya cerrado y vuelto a abrir.
+     */
     fun cargar() {
+        if (_estado.value.mandando) return
         trabajo?.cancel()
         _estado.update { it.copy(cajas = null, error = null, mandando = false) }
         trabajo = alcance.launch {
@@ -190,22 +362,37 @@ class Mandador(
 
     /**
      * Manda [ticket] a la caja elegida. Si la caja lo guardó, [alMandar] con el texto del aviso («Enviado a Caja 2 · 4 art. ·
-     * $129.50»); si no, el error se queda en la hoja y el ticket, en el celular.
+     * $129.50») y lo que se mandó: la pantalla quita eso del ticket (lo escaneado mientras se mandaba se queda). Si no, el
+     * error se queda en la hoja y el ticket, en el celular.
      */
-    fun mandar(ticket: ListaLecturas, catalogo: CatalogoDeProductos, impresiones: ImpresionesDelTicket = ImpresionesDelTicket.NINGUNA, alMandar: (String) -> Unit) {
+    fun mandar(
+        ticket: ListaLecturas,
+        catalogo: CatalogoDeProductos,
+        impresiones: ImpresionesDelTicket = ImpresionesDelTicket.NINGUNA,
+        alMandar: (texto: String, salio: Contenido) -> Unit,
+    ) {
         val caja = _estado.value.cajaElegida ?: return
         if (_estado.value.mandando) return
         val renglones = renglonesParaMandar(ticket, catalogo)
-        val id = ids.de(LoQueLleva.de(renglones, impresiones))
+        val contenido = Contenido.de(ticket, impresiones)
+        val id = ids.delTicket(contenido)
+        val salida = ids.salio(id, cobro = false, contenido)
         _estado.update { it.copy(mandando = true, error = null) }
         trabajo = alcance.launch {
             try {
                 val r = canal.mandar(SolicitudMandarTicket(id, caja.id, renglones, impresiones.delModulo, impresiones.controlPrint))
                 guardarUltima(caja.id)
                 if (r.recibido) {
-                    ids.olvidar()
+                    // Ya lo tiene la caja: el siguiente ticket es otro. Si antes salió con otro contenido y no contestó, la caja
+                    // puede tener esa versión (el servicio contesta la que guardó primero con ese Id): sale del ticket solo lo
+                    // que está en las dos, y lo demás se queda para revisarlo.
+                    val antes = ids.cerrar(id).filter { !it.cobro && it.n != salida.n && !it.contenido.mismoQue(contenido) }
                     _estado.update { it.copy(mandando = false) }
-                    alMandar(textoEnviado(r))
+                    if (antes.isEmpty()) {
+                        alMandar(textoEnviado(r), contenido)
+                    } else {
+                        alMandar("${textoEnviado(r)} · revisa con la caja: puede tenerlo como estaba antes", antes.fold(contenido) { a, s -> a.comun(s.contenido) })
+                    }
                 } else {
                     _estado.update {
                         it.copy(
@@ -217,10 +404,11 @@ class Mandador(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NoSeMando) {
-                // Ya se cobró en la caja (se mandó, se perdió la respuesta y se cobró): ya no hay nada que mandar.
-                if (e.codigo == "ya-cobrado") ids.olvidar()
-                if (e.sinRed) ids.quedoSinRespuesta(id)
-                _estado.update { it.copy(mandando = false, error = e.message) }
+                // Rechazado: este envío no dejó nada. «ya-cobrado»: con ese Id ya hay una venta (se mandó o se cobró antes y no
+                // contestó); el ticket se queda con su Id y lo de antes en duda, para que «Cobrar» lo encuentre y lo quite.
+                if (e.rechazado) ids.contesto(salida)
+                val texto = if (e.codigo == "ya-cobrado") "${e.message} Ábrelo en «Cobrar» para ver qué se cobró." else e.message
+                _estado.update { it.copy(mandando = false, error = texto) }
             }
         }
     }

@@ -393,6 +393,13 @@ data class VentaCobradaDto(
     val impresion: ImpresionDto? = null,
 )
 
+/**
+ * `GET /api/cajas/{id}/cobrar/{ticketId}` (auditoría 2, A5-01): si el ticket con ese Id ya es una venta. [cobrado] null: la
+ * respuesta no lo dijo (no se concluye nada); solo un false que llegó aquí, con el mismo [id], dice que no se cobró.
+ */
+@Serializable
+data class EstadoDelCobroDto(val id: String = "", val cobrado: Boolean? = null, val venta: VentaCobradaDto? = null)
+
 // ---- La foto del producto (docs/celular-como-caja.md del POS, paso 12) ----
 
 /** Un producto con foto: su variante y la huella del JPEG guardado (16 cifras hexadecimales). */

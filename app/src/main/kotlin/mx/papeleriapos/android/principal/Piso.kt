@@ -443,43 +443,55 @@ class Piso(
     }
 
     /**
-     * La caja ya guardó el ticket en su espera: se vacía (sin «Deshacer»: ya está en la caja), se cierran «¿A qué caja?» y el
-     * ticket completo, y el aviso lo dice («Enviado a Caja 2 · 4 art. · $129.50»). Lo siguiente que se escanee es otro ticket.
+     * La caja ya guardó el ticket en su espera: sale del ticket lo que se mandó ([salio]; sin «Deshacer»: ya está en la caja),
+     * se cierran «¿A qué caja?» y el ticket completo, y el aviso lo dice («Enviado a Caja 2 · 4 art. · $129.50»). Lo que se
+     * escaneó mientras se mandaba se queda (auditoría 2, A5-02): es el ticket que sigue.
      */
-    fun mandado(texto: String) {
-        venta.update { it.vaciar() }
-        guardarImpresiones(ImpresionesDelTicket.NINGUNA)
+    fun mandado(texto: String, salio: Contenido) {
+        quitarLoQueSalio(salio)
         _noEsta.value = null
         hojaDeAbajo = null
         cerrarHoja(hizoAlgo = true)
-        avisar(texto)
+        val quedan = venta.value.total
+        avisar(if (quedan == 0) texto else "$texto · ${if (quedan == 1) "queda 1 art." else "quedan $quedan art."} en el ticket")
     }
 
     /**
-     * La caja principal recibió el conteo: se vacía (sin «Deshacer»: ya está en la caja, donde lo revisan) y se dice a
-     * qué caja llegó. La pantalla regresa a vender.
+     * La caja principal recibió el conteo: salen los renglones que se mandaron ([mandados]; sin «Deshacer»: ya está en la
+     * caja, donde lo revisan) y se dice a qué caja llegó. Lo que se contó mientras se mandaba se queda (auditoría 2, A5-03).
+     * true si el conteo quedó vacío: entonces la pantalla regresa a vender; si no, se sigue contando.
      */
-    fun conteoMandado(texto: String) {
-        conteo.update { it.vaciar() }
+    fun conteoMandado(texto: String, mandados: List<Renglon>): Boolean {
+        val quedan = conteo.updateAndGet { it.sinLoContado(mandados) }.renglones.size
         _noEsta.value = null
         hojaDeAbajo = null
         cerrarHoja(hizoAlgo = true)
-        avisar(texto)
+        avisar(if (quedan == 0) texto else "$texto · ${if (quedan == 1) "queda 1 producto" else "quedan $quedan productos"} por mandar")
+        return quedan == 0
     }
 
     /**
-     * El servicio ya cobró el ticket: se vacía (sin «Deshacer»: ya es una venta) y, en lugar del cobro, queda «Cobrado» con
-     * el cambio. Lo siguiente que se escanee es otro ticket.
+     * El servicio ya cobró el ticket: sale de él lo que se cobró ([LoCobrado.contenido]; sin «Deshacer»: ya es una venta) y,
+     * con [LoCobrado.ensenar], en lugar del cobro queda «Cobrado» con el cambio. Lo que se escaneó mientras se cobraba se
+     * queda (auditoría 2, A5-02): es el ticket que sigue, con otro Id.
      */
-    fun cobrado() {
-        venta.update { it.vaciar() }
-        guardarImpresiones(ImpresionesDelTicket.NINGUNA)
+    fun cobrado(lo: LoCobrado) {
+        quitarLoQueSalio(lo.contenido, lo.soloIdenticos)
+        if (!lo.ensenar) return
         _noEsta.value = null
         hojaDeAbajo = null
         abiertaPor = null
         _aviso.value = null
         avisoEnEspera = null
         _hoja.value = Hoja.Cobrado
+    }
+
+    /** Lo que ya salió del celular (cobrado o en una caja) deja el ticket: sus renglones, por su número, y sus impresiones. */
+    private fun quitarLoQueSalio(salio: Contenido, soloIdenticos: Boolean = false) {
+        if (salio.vacio) return
+        venta.update { it.sinLoQueSalio(salio.piezas.map(Pieza::comoRenglon), soloIdenticos) }
+        val quedan = _impresiones.value.ajustar(quitarDelModulo = salio.delModulo, quitarDeControlPrint = salio.deControlPrint)
+        guardarImpresiones(if (quedan.vacio) ImpresionesDelTicket.NINGUNA else quedan)
     }
 
     /** «Empezar otro ticket»: lo vacía; se puede deshacer (lo leído después queda arriba). */

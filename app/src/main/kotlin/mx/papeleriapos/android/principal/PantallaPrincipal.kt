@@ -258,7 +258,8 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
             referencia = { vm.cobrador.referencia(it) },
             caja = { vm.cobrador.elegirCaja(it) },
             imprimir = { vm.cobrador.imprimir(it) },
-            cobrar = { vm.cobrador.cobrar { piso.cobrado() } },
+            // Lo cobrado sale del ticket por [Cobrador] (alCobrarse): este u otro cobro de antes que no había contestado.
+            cobrar = { vm.cobrador.cobrar() },
             mandar = { piso.abrir(Hoja.Mandar) },
         )
     }
@@ -584,10 +585,9 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                             alElegir = vm.contador::elegir,
                             alMandar = {
                                 catalogo?.let { c ->
-                                    val renglones = conteo.renglones.size
-                                    vm.contador.mandar(conteo, c) { r ->
-                                        piso.conteoMandado(Contador.textoMandado(r, renglones))
-                                        vm.cambiarModoApp(ModoApp.VENTA)
+                                    vm.contador.mandar(conteo, c) { r, mandados ->
+                                        // Lo contado mientras se mandaba se queda; entonces se sigue contando.
+                                        if (piso.conteoMandado(Contador.textoMandado(r, mandados.size), mandados)) vm.cambiarModoApp(ModoApp.VENTA)
                                     }
                                 }
                             },
@@ -618,7 +618,8 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                         val cobrada = cobro.cobrada
                         if (cobrada == null) LaunchedEffect(Unit) { piso.cerrarHoja() } else HojaCobrado(
                             cobrada, pidioImprimir = cobro.pideTicket, impresion = cobro.impresion, imprimiendo = cobro.imprimiendo,
-                            errorDeImpresion = cobro.errorDeImpresion, alImprimir = { vm.cobrador.imprimirTicket() },
+                            errorDeImpresion = cobro.errorDeImpresion, quedan = ticket.total, exacto = cobro.cobradoExacto,
+                            alImprimir = { vm.cobrador.imprimirTicket() },
                         ) { piso.cerrarHoja(hizoAlgo = true) }
                     }
                     Hoja.Menu -> ElMenu(vm, piso, modo, conteo.total, conteo.renglones.size, catalogo, dePrueba, accionesMenu)
