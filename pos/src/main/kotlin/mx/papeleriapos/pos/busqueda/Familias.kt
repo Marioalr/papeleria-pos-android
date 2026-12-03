@@ -78,7 +78,7 @@ object Familias {
         return AgrupacionDeFamilias(elegido, ejes, renglones.sortedBy { it.first }.map { it.second })
     }
 
-    /** El nombre sin lo que cambia: «Lapicero 0.7mm P/Fino Azor» de «Lapicero 0.7mm Negro P/Fino Azor». */
+    /** El nombre sin lo que cambia: «Lapicero 0.5mm P/Fino Trazo» de «Lapicero 0.5mm Negro P/Fino Trazo». */
     fun titulo(partes: List<ParteDeNombre>, eje: EjeFamilia): String = partes.filter { it.eje != eje }.joinToString(" ") { it.texto }
 
     /** Lo que cambia, como se escribió: «Negro», «Colores Surt.», «0.7mm P/Fino». */
