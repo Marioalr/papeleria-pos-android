@@ -13,6 +13,12 @@ que hoy pasa por el lector de la caja.
 > a dos sucursales (0.5.5), manda lo contado a una caja (0.5.6) y agrega las impresiones por cobrar (0.5.8). Es de uso
 > personal (el dueño o alguien de igual confianza).
 >
+> **Un ticket se cobra una sola vez** (auditoría 2 del POS, A5-01 a A5-03; **todavía no está en `main`:** va con
+> Marioalr/papeleria-pos#325 y la versión de la app que lo acompañe). El Id del ticket se guarda con él y cambia solo cuando se
+> cobra o se vacía. Después de un cobro sin respuesta, «Cobrar» primero le pregunta al POS por ese Id; si no se sabe (sin
+> red, o un POS sin esa pregunta), el ticket se queda «en duda» con el mismo Id y cobrarlo otra vez no lo cobra dos veces.
+> Lo que se escanea mientras sale un cobro, un ticket a una caja o un conteo se queda en la lista.
+>
 > **La red:** solo habla con la caja principal de la sucursal en uso, en una dirección privada y por HTTP
 > (`caja/RedLocal.kt`). Fuera de la tienda sale solo para actualizarse, a GitHub, por HTTPS y cuando el dueño toca
 > «Buscar versión nueva» (`actualizar/ClienteGithub.kt`). **Sus permisos** (`app/src/main/AndroidManifest.xml`): la
