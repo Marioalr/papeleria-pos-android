@@ -424,7 +424,7 @@ fun HojaCobrado(
             )
             if (cancelada) {
                 Text(
-                    "Ese ticket se cobró con el folio ${venta.folio} y después lo cancelaron en la ${venta.caja}: no se cobró otra vez. "
+                    "Se cobró con el folio ${venta.folio} y la cancelaron en la ${venta.caja}: no se vuelve a cobrar. "
                         + "Si el cliente todavía no paga, revísalo con la caja antes de cobrarlo de nuevo.",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,

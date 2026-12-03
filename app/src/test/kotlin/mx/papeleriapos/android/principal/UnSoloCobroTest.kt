@@ -101,6 +101,9 @@ class UnSoloCobroTest {
         /** Las ventas que se cobraron y después cancelaron en una caja (el POS lo dice con `cancelada`). */
         val canceladas = HashSet<String>()
 
+        /** false: un POS de antes del campo `cancelada`, que contesta la venta cancelada sin decirlo. */
+        var diceCancelada = true
+
         fun precio(r: RenglonMandado): Long = if (r.codigo == cuaderno.clave) 4600 else 550
         fun total(renglones: List<RenglonMandado>): Long = renglones.sumOf { precio(it) * it.cantidadMilesimas / 1000 }
 
@@ -110,7 +113,7 @@ class UnSoloCobroTest {
             return VentaCobradaDto(
                 id = id, folio = "${ventas.keys.indexOf(id) + 1}", caja = "Caja 1", totalCentavos = total, cobradoCentavos = efectivo,
                 recibidoCentavos = efectivo, yaCobrada = yaCobrada, cobros = listOf(CobroHechoDto(0, efectivo, efectivo, 0)),
-                cancelada = id in canceladas,
+                cancelada = diceCancelada && id in canceladas,
             )
         }
 
@@ -604,6 +607,34 @@ class UnSoloCobroTest {
     }
 
     @Test
+    fun `con un POS que no dice si se cancelo, la venta sale como cobrada y no se cobra otra vez`() = runTest(hilo) {
+        leer(cuaderno)
+        val s = Servicio().apply {
+            sinRespuesta = 1
+            preguntar = ::comoLaRuta
+            diceCancelada = false
+        }
+        val ids = ids()
+        val anotadas = ArrayList<VentaCobradaDto>()
+        val c = Cobrador(s, this, { null }, {}, ids, anotar = { anotadas += it }, alCobrarse = p::cobrado)
+        abrirYCobrar(c)
+        val id = s.cobros.single().id
+        s.canceladas += id // la cancelaron, pero este POS no lo manda
+
+        p.cerrarHoja()
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo)
+        advanceUntilIdle()
+        assertEquals("No se cobró otra vez", 1, s.cobros.size)
+        val v = c.estado.value.cobrada!!
+        assertTrue("Como cobrada", v.yaCobrada && !v.cancelada)
+        assertEquals(Hoja.Cobrado, p.hoja.value)
+        assertEquals("Como cualquier cobrada, se anota", 1, anotadas.size)
+        assertTrue(venta.value.renglones.isEmpty())
+        assertTrue(ids.porPreguntar().isEmpty())
+    }
+
+    @Test
     fun `de un ticket anterior cobrado y cancelado en la caja se dice antes de cobrar el siguiente`() = runTest(hilo) {
         leer(cuaderno)
         val s = Servicio().apply {
@@ -622,7 +653,7 @@ class UnSoloCobroTest {
         p.abrir(Hoja.Cobrar)
         c.abrir(venta.value, catalogo)
         advanceUntilIdle()
-        assertEquals("El ticket anterior se cobró con el folio 1 y lo cancelaron en la Caja 1.", c.estado.value.nota)
+        assertEquals("El ticket anterior se cobró con el folio 1 y la cancelaron en la Caja 1.", c.estado.value.nota)
         assertTrue(anotadas.isEmpty())
         assertEquals("El ticket de ahora sigue", listOf(lapiz.clave), venta.value.renglones.map { it.codigo })
         assertTrue(c.estado.value.puedeCobrar)

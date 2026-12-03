@@ -226,7 +226,7 @@ class HojaCobrarTest {
         compose.setContent { TemaEscaner(oscuro = false) { HojaCobrado(venta) {} } }
         compose.onNodeWithTag("cobrado-titulo").assertTextEquals("Se canceló en la caja")
         compose.onNodeWithTag("cobrado-cancelada").assertTextEquals(
-            "Ese ticket se cobró con el folio 7 y después lo cancelaron en la Caja 1: no se cobró otra vez. "
+            "Se cobró con el folio 7 y la cancelaron en la Caja 1: no se vuelve a cobrar. "
                 + "Si el cliente todavía no paga, revísalo con la caja antes de cobrarlo de nuevo.",
         )
         compose.onNodeWithTag("cobrado-folio").assertTextEquals("Folio 7 · Caja 1")

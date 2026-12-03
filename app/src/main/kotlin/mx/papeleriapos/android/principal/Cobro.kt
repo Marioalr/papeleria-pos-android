@@ -269,7 +269,7 @@ class Cobrador(
                         return true
                     }
                     alCobrarse(cobrado)
-                    notas += if (venta.cancelada) "El ticket anterior se cobró con el folio ${venta.folio} y lo cancelaron en la ${venta.caja}."
+                    notas += if (venta.cancelada) "El ticket anterior se cobró con el folio ${venta.folio} y la cancelaron en la ${venta.caja}."
                     else "El ticket anterior sí se cobró: folio ${venta.folio} · ${pesos(venta.cobradoCentavos)}."
                 }
                 r?.cobrado == false -> {
