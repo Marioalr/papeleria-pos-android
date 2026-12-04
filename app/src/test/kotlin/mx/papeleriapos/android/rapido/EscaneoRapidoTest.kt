@@ -248,14 +248,19 @@ class EscaneoRapidoTest {
         idle()
     }
 
-    /** Hasta que se hayan mandado [cuantos] anuncios (con su tiempo de verdad: los productos llegan en otro hilo), o 5 s. */
+    /**
+     * Hasta que se hayan mandado [cuantos] anuncios (con su tiempo de verdad: los productos llegan en otro hilo). Si no llegan,
+     * falla aquí y dice cuáles sí: así se sabe si faltó tiempo o se juntaron dos (falló con carga el 2026-12-03 sin decirlo; con
+     * carga, cada espera tarda unos 50 ms).
+     */
     private fun esperarAnuncios(cuantos: Int) {
-        val hasta = System.currentTimeMillis() + 5_000
+        val inicio = System.currentTimeMillis()
         do {
             dejarQueSalganLosEventos()
             if (anunciosEnviados().size >= cuantos) return
             Thread.sleep(20)
-        } while (System.currentTimeMillis() < hasta)
+        } while (System.currentTimeMillis() - inicio < 30_000)
+        throw AssertionError("En ${System.currentTimeMillis() - inicio} ms llegaron ${anunciosEnviados().size} anuncios, no $cuantos: ${anunciosEnviados()}")
     }
 
     @Test
