@@ -55,6 +55,12 @@ class ConexionTest {
     )
     private val mandados = ArrayList<String>()
 
+    /** Lo que contesta `GET …/cobrar/{id}`; null: como un POS sin esa ruta (el de la tienda hoy), 404. */
+    private var estadoDelCobro: MockResponse? = null
+
+    /** Lo que contesta `POST …/cobrar`; null: 404. */
+    private var respuestaCobrar: MockResponse? = null
+
     /**
      * Como el servicio de verdad (`SeguridadCajas.cs`): `/api/estado`, el alta y la identidad contestan a cualquiera; lo
      * demás, 401 «caja-sin-alta» a una llave que no conoce. [llaves] anota las llaves que le llegan a ese servidor.
@@ -84,6 +90,8 @@ class ConexionTest {
                     synchronized(mandados) { mandados.add(request.body.readUtf8()) }
                     respuestaMandar
                 }
+                request.method == "GET" && ruta.contains("/cobrar/") -> estadoDelCobro ?: MockResponse().setResponseCode(404)
+                request.method == "POST" && ruta.endsWith("/cobrar") -> respuestaCobrar ?: MockResponse().setResponseCode(404)
                 ruta.endsWith("/paquete") -> MockResponse().setBody(CopiaTest.textoDelPaquete())
                 ruta.contains("/cambios") -> MockResponse().setBody(cambios)
                 ruta.startsWith("/api/identidad") -> {
@@ -369,6 +377,56 @@ class ConexionTest {
             """{"id":"t1","destino":"c2","renglones":[{"varianteId":"v1","presentacionId":"p1","codigo":"7501","cantidadMilesimas":3000}]}""",
             mandados.single(),
         )
+    }
+
+    @Test
+    fun `preguntar si un ticket ya se cobro, a una caja principal sin la ruta y a una con ella`() {
+        darDeAlta()
+        // Sin la ruta (el POS de la tienda hoy): 404 sin código. La app no concluye nada con eso.
+        val viejo = runCatching { espera { conexion.estadoDelCobro("t1") } }.exceptionOrNull() as NoSeMando
+        assertEquals(404, viejo.http)
+        assertNull(viejo.codigo)
+        assertFalse(viejo.sinRed)
+        assertTrue(pedidos.any { it.endsWith("/cobrar/t1") })
+        // Con la ruta: lo que dice, tal cual.
+        estadoDelCobro = MockResponse().setBody("""{"id":"t1","cobrado":false,"venta":null}""")
+        assertEquals(EstadoDelCobroDto("t1", cobrado = false), espera { conexion.estadoDelCobro("t1") })
+        estadoDelCobro = MockResponse().setBody(
+            """{"id":"t1","cobrado":true,"venta":{"id":"t1","folio":"7","cajaId":"c1","caja":"Caja 1","cajero":"Ana","renglones":1,"articulos":2,"totalCentavos":4700,"redondeoCentavos":0,"cobradoCentavos":4700,"recibidoCentavos":5000,"cambioCentavos":300,"cobros":[],"yaCobrada":true,"impresion":{"estado":"no-pedida","codigo":null,"mensaje":"Su ticket no ha salido: pídelo aquí si lo quieren."}}}""",
+        )
+        val cobrado = espera { conexion.estadoDelCobro("t1") }
+        assertEquals(true, cobrado.cobrado)
+        assertEquals(Triple("7", 4700L, true), Triple(cobrado.venta!!.folio, cobrado.venta!!.totalCentavos, cobrado.venta!!.yaCobrada))
+        assertFalse("Un POS que no lo dice: no cancelada", cobrado.venta!!.cancelada)
+        estadoDelCobro = MockResponse().setBody("""{"id":"t1","cobrado":true,"venta":{"id":"t1","folio":"7","caja":"Caja 1","yaCobrada":true,"cancelada":true}}""")
+        assertTrue("Cobrada y cancelada en la caja", espera { conexion.estadoDelCobro("t1") }.venta!!.cancelada)
+        // Algo que contesta 200 sin decirlo (una página, otra cosa): no se concluye; como sin red.
+        estadoDelCobro = MockResponse().setBody("<html>no</html>")
+        val raro = runCatching { espera { conexion.estadoDelCobro("t1") } }.exceptionOrNull() as NoSeMando
+        assertTrue(raro.sinRed)
+    }
+
+    /**
+     * En el piloto con eleventa, el POS manda el folio que dio eleventa como número (`int?` en `CobroDelCelularDto`), al
+     * cobrar y al preguntar. La app lo leía como texto y no entendía esa respuesta: el ticket se quedaba «no se sabe».
+     */
+    @Test
+    fun `el folio de eleventa llega como numero al cobrar y al preguntar, y se entiende`() {
+        darDeAlta()
+        val venta = """{"id":"t1","folio":"7","folioEleventa":41,"cajaId":"c1","caja":"Caja 1","cajero":"Ana","renglones":1,"articulos":1,""" +
+            """"totalCentavos":4600,"redondeoCentavos":0,"cobradoCentavos":4600,"recibidoCentavos":5000,"cambioCentavos":400,"cobros":[],"yaCobrada":false}"""
+        respuestaCobrar = MockResponse().setBody(venta)
+        val solicitud = SolicitudCobrar("t1", listOf(RenglonMandado("v1", null, null, 1000)), listOf(CobroPedido(0, 5000)), caja = "c1", totalVisto = 4600)
+        val cobrada = espera { conexion.cobrar(solicitud) }
+        assertEquals("7", cobrada.folio)
+        assertEquals("41", cobrada.folioEleventa?.toString())
+        // El cobro repetido (se perdió la respuesta) y la pregunta por su Id traen la misma venta, con el mismo folio.
+        respuestaCobrar = MockResponse().setBody(venta.replace(""""yaCobrada":false""", """"yaCobrada":true"""))
+        assertTrue(espera { conexion.cobrar(solicitud) }.yaCobrada)
+        estadoDelCobro = MockResponse().setBody("""{"id":"t1","cobrado":true,"venta":${venta.replace(""""yaCobrada":false""", """"yaCobrada":true""")}}""")
+        val estado = espera { conexion.estadoDelCobro("t1") }
+        assertEquals(true, estado.cobrado)
+        assertEquals("41", estado.venta!!.folioEleventa?.toString())
     }
 
     @Test

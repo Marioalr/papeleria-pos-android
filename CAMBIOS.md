@@ -2,7 +2,37 @@
 
 Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más nueva va arriba.
 
-## 0.5.9 (sin publicar)
+## 0.5.10 (sin publicar)
+
+- **Un cobro que se quedó sin respuesta no se cobra dos veces** (auditoría 2, A5-01).
+  - El Id del ticket se guarda en el celular con el ticket. No cambia al agregar, quitar o mover renglones, ni si Android
+    cierra la app; cambia solo cuando el ticket se cobra o se vacía. Es de una sucursal: en otra, el ticket toma otro Id.
+  - El Id se da por cobrado solo después de que el ticket, sin lo cobrado, ya quedó en el celular. Si la app se cierra en
+    medio, al abrir «Cobrar» se pregunta por ese cobro y no se cobra otra vez.
+  - Después de un cobro sin respuesta, «Cobrar» primero le pregunta al POS por ese Id (necesita el POS con
+    `GET /api/cajas/{caja}/cobrar/{id}`). Si ya se cobró, lo enseña cobrado y no lo vuelve a cobrar.
+  - Si no se sabe (sin red, o un POS que todavía no contesta esa pregunta), el ticket se queda «en duda» con el mismo Id:
+    cobrarlo otra vez no lo cobra dos veces. Nunca detiene la venta. Si el POS contestó un error, también se enseña.
+  - Si el POS dice que no se cobró, el ticket sigue con el mismo Id: si aquel cobro seguía en camino y entra después, el
+    siguiente contesta esa venta y sale del ticket solo lo que entró. Ese «no» cuenta cuando el cobro ya tiene dos minutos;
+    antes todavía puede ir en camino y se vuelve a preguntar.
+  - Lo que se quedó en duda se pregunta y se avisa hasta por un día; después se suelta.
+  - Un ticket que salió a cobrar en otra sucursal sin respuesta: en esta, «Cobrar» lo dice antes de cobrarlo aquí.
+  - Una venta que se cobró y después cancelaron en la caja no se vuelve a cobrar: la hoja dice «Se canceló en la caja»,
+    con su folio, y no la anota en «Lo que cobré» (necesita un POS que mande `cancelada`; con uno anterior, sale como
+    cobrada). Esto pasa cuando el celular se entera al preguntar o al cobrarla otra vez: una venta que ya estaba anotada y
+    la cancelan después se queda en «Lo que cobré».
+  - A «Lo que cobré» solo va lo que cobró el celular: un ticket mandado a una caja y cobrado allá, no.
+  - Si algo de lo cobrado ya no está tal cual en el ticket (se quitó y se volvió a escanear), «Cobrado» pide revisar el
+    ticket con el cliente en lugar de decir cuántos artículos no entraron.
+- **El cobro se entiende en el piloto con eleventa.** El POS manda el folio de eleventa como número, y la app lo esperaba
+  como texto: cuando eleventa ya había dado su folio, la app no entendía la respuesta del cobro (ni la de la pregunta) y
+  decía que no contestó la caja principal.
+- **Lo que se escanea mientras se cobra, se manda o se manda el conteo, se queda** (A5-02, A5-03). Al contestar, sale del
+  ticket o del conteo solo lo que se fue. «Cobrado» dice cuántos artículos quedaron sin cobrar, y el conteo sigue en
+  «Contar» si quedó algo. Volver a abrir la hoja mientras sale ya no lo cancela ni manda otro.
+
+## 0.5.9
 
 - **El conteo dice cuántos productos distintos lleva**, además de las piezas: «Terminar conteo · 3 pzs» con «2 productos ·
   se queda guardado en este celular» abajo, y en el menú «Seguir contando · 3 pzs · 2 productos».

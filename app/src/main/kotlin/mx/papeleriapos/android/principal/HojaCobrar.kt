@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -296,6 +297,14 @@ fun HojaCobrar(
         }
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Lo que se sabe de un cobro de antes que no contestó: no detiene el cobro.
+                estado.nota?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("cobro-nota"),
+                    )
+                }
                 estado.error?.let {
                     Text(
                         it,
@@ -370,12 +379,18 @@ fun HojaCobrado(
     impresion: ImpresionDto? = venta.impresion,
     imprimiendo: Boolean = false,
     errorDeImpresion: String? = null,
+    /** Los artículos que siguen en el ticket: se escanearon mientras se cobraba y no entraron en esta venta. */
+    quedan: Int = 0,
+    /** false: no se supo qué parte del ticket entró en esta venta ([EstadoCobro.cobradoExacto]). */
+    exacto: Boolean = true,
     alImprimir: () -> Unit = {},
     alCerrar: () -> Unit,
 ) {
     val colores = LocalColoresEstado.current
     val color = LocalColoresModo.current.ticket
-    val enEfectivo = venta.cobros.any { it.forma == FormaDePago.EFECTIVO.numero }
+    // La cancelaron en la caja después de cobrarla: no se cobró otra vez y no hay efectivo que dejar ni ticket que pedir.
+    val cancelada = venta.cancelada
+    val enEfectivo = !cancelada && venta.cobros.any { it.forma == FormaDePago.EFECTIVO.numero }
     // «Siguiente cliente» sale justo donde estaba «Cobrar»: un segundo toque por reflejo cerraría esto sin ver el cambio.
     var listo by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -389,17 +404,46 @@ fun HojaCobrado(
             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
         ) {
             Row(
-                Modifier.size(72.dp).clip(CircleShape).background(colores.exito),
+                Modifier.size(72.dp).clip(CircleShape).background(if (cancelada) colores.aviso else colores.exito),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
-            ) { Icon(Icons.Filled.Check, contentDescription = null, tint = colores.enExito, modifier = Modifier.size(40.dp)) }
+            ) {
+                Icon(
+                    if (cancelada) Icons.Filled.Warning else Icons.Filled.Check, contentDescription = null,
+                    tint = if (cancelada) colores.enAviso else colores.enExito, modifier = Modifier.size(40.dp),
+                )
+            }
             Text(
-                if (venta.yaCobrada) "Ya estaba cobrado" else "Cobrado",
+                when {
+                    cancelada -> "Se canceló en la caja"
+                    venta.yaCobrada -> "Ya estaba cobrado"
+                    else -> "Cobrado"
+                },
                 style = MaterialTheme.typography.headlineMedium,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("cobrado-titulo"),
             )
-            if (venta.yaCobrada) {
+            if (cancelada) {
+                Text(
+                    "Se cobró con el folio ${venta.folio} y la cancelaron en la ${venta.caja}: no se vuelve a cobrar. "
+                        + "Si el cliente todavía no paga, revísalo con la caja antes de cobrarlo de nuevo.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("cobrado-cancelada"),
+                )
+            } else if (venta.yaCobrada) {
                 Text("Ese ticket ya se había cobrado: no se cobró otra vez.", style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            }
+            // Lo escaneado mientras se cobraba sigue en el ticket (auditoría 2, A5-02): es el ticket que sigue.
+            if (quedan > 0) {
+                Text(
+                    if (exacto) "En el ticket ${if (quedan == 1) "queda 1 artículo que no entró" else "quedan $quedan artículos que no entraron"} en este cobro."
+                    else "Revisa el ticket con el cliente: no se sabe qué parte ya entró en esta venta.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("cobrado-quedan"),
+                )
             }
             if (enEfectivo && venta.cambioCentavos > 0) {
                 Text("Cambio", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -413,12 +457,14 @@ fun HojaCobrado(
                 )
             }
             val articulos = if (venta.articulos % 1.0 == 0.0) venta.articulos.toLong().toString() else venta.articulos.toString()
-            Text(
-                "${pesos(venta.cobradoCentavos)} · $articulos art. · ${Cobrador.comoPago(venta)}",
-                style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.testTag("cobrado-detalle"),
-            )
+            if (!cancelada) {
+                Text(
+                    "${pesos(venta.cobradoCentavos)} · $articulos art. · ${Cobrador.comoPago(venta)}",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum"),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("cobrado-detalle"),
+                )
+            }
             Text(
                 "Folio ${venta.folio} · ${venta.caja}",
                 style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
@@ -426,7 +472,7 @@ fun HojaCobrado(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.testTag("cobrado-folio"),
             )
-            Text(
+            if (!cancelada) Text(
                 (if (enEfectivo) "Deja el efectivo en el cajón de la ${venta.caja}. " else "") + when {
                     // Lo que dijo la caja principal del ticket, tal cual.
                     impresion != null && impresion.mensaje.isNotBlank() -> impresion.mensaje
@@ -447,7 +493,7 @@ fun HojaCobrado(
                 }
                 // Mientras el ticket no haya salido se puede pedir (otra vez, o por primera si no se pidió). Ya salido,
                 // otro es una reimpresión, que pide motivo y permiso: esa se hace en la caja.
-                if (impresion != null && !impresion.salio) {
+                if (!cancelada && impresion != null && !impresion.salio) {
                     OutlinedButton(
                         onClick = alImprimir,
                         enabled = listo && !imprimiendo,

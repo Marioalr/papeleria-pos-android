@@ -94,6 +94,12 @@ interface CanalDeCobrar {
 
     /** El ticket de una venta ya cobrada, en la impresora de la caja donde entró. */
     suspend fun imprimir(ventaId: String, solicitud: SolicitudImprimir): ImpresionDto = throw NoSeMando("Esta caja principal todavía no imprime lo que cobra el celular.")
+
+    /**
+     * Si el ticket con ese Id ya es una venta (auditoría 2, A5-01). Sin la ruta (un POS de antes, o las pruebas que no la
+     * ponen), como ese POS: 404, y no se sabe.
+     */
+    suspend fun estadoDelCobro(id: String): EstadoDelCobroDto = throw NoSeMando("Esta caja principal todavía no dice si un ticket ya se cobró.", http = 404)
 }
 
 /** Mandar un conteo a una caja: a cuáles se puede, mandarlo y cómo van. Las pruebas ponen el suyo. */
@@ -622,6 +628,10 @@ class Conexion(
 
     override suspend fun imprimir(ventaId: String, solicitud: SolicitudImprimir): ImpresionDto = withContext(hilo) {
         conLlave("Pedir el ticket no contestó") { a -> cliente.imprimirVenta(a.direccion, a.llave, a.caja.id, ventaId, solicitud) }
+    }
+
+    override suspend fun estadoDelCobro(id: String): EstadoDelCobroDto = withContext(hilo) {
+        conLlave("Preguntar por el cobro no contestó") { a -> cliente.estadoDelCobro(a.direccion, a.llave, a.caja.id, id) }
     }
 
     /**

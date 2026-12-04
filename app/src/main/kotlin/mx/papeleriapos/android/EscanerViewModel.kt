@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import android.view.WindowInsets
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.AndroidViewModel
@@ -107,8 +108,22 @@ class EscanerViewModel(
      */
     val piso = Piso(listas.venta, listas.conteo, PreferenciasPiso(prefs), ModoApp.deNucleo(_config.value.modo))
 
-    /** El Id de cada ticket, el mismo al mandarlo y al cobrarlo: uno que se mandó y luego se cobra aquí es la misma venta. */
-    private val idsDeTicket = IdsDeTicket()
+    /**
+     * El Id de cada ticket, el mismo al mandarlo y al cobrarlo: uno que se mandó y luego se cobra aquí es la misma venta. Se
+     * guarda en el disco con lo que salió sin respuesta (auditoría 2, A5-01): si Android cierra la app, el ticket sigue con
+     * su Id y el cobro de antes, en duda.
+     */
+    private val idsDeTicket = app.getSharedPreferences(ARCHIVO_MANDAR, Context.MODE_PRIVATE).let { p ->
+        IdsDeTicket(
+            leer = { p.getString(IDS_DEL_TICKET, null) },
+            guardar = { texto ->
+                // Sin disco (lleno, o un error de Android) el Id sigue en memoria y la venta no se detiene; queda en el registro.
+                if (!p.edit().putString(IDS_DEL_TICKET, texto).commit()) Log.w(ETIQUETA_IDS, "No se pudo guardar el Id del ticket en el disco.")
+            },
+            caja = { Conexion.del(app).estado.value.alta?.caja?.id },
+            alFallar = { Log.w(ETIQUETA_IDS, it) },
+        )
+    }
 
     /** «¿A qué caja?»: manda el ticket con la llave del alta; recuerda la última caja usada. */
     val mandador: Mandador by lazy {
@@ -119,6 +134,7 @@ class EscanerViewModel(
             ultima = { ultima.getString(deLaSucursal(ULTIMA_CAJA, conexion), null) ?: ultima.getString(ULTIMA_CAJA, null) },
             guardarUltima = { ultima.edit().putString(deLaSucursal(ULTIMA_CAJA, conexion), it).apply() },
             ids = idsDeTicket,
+            ticketEnDisco = { listas.guardarYa(Modo.VENTA) },
         )
     }
 
@@ -168,6 +184,8 @@ class EscanerViewModel(
             ids = idsDeTicket,
             imprimirDeFabrica = { piso.imprimirTicket.value },
             ajustarImpresiones = piso::impresionesAjustadas,
+            alCobrarse = piso::cobrado,
+            ticketEnDisco = { listas.guardarYa(Modo.VENTA) },
             anotar = { venta ->
                 // En la sucursal en que se cobró (la caja de este celular en ella), fuera del hilo principal.
                 conexion.estado.value.alta?.caja?.id?.let { caja -> viewModelScope.launch(Dispatchers.IO) { registroDeCobros.anotar(caja, venta) } }
@@ -224,6 +242,9 @@ class EscanerViewModel(
                 configurarControlador()
             }
         }
+        // El ticket que se vacía (sin cobrarse: «Empezar otro ticket», o quitando todo) es otro: el siguiente lleva otro Id. Lo
+        // avisa la pantalla en cada cambio que lo deja vacío (al abrir, la lista llega vacía antes de leerse del disco: eso no).
+        piso.alVaciarse = idsDeTicket::vaciado
         // Cada copia nueva del catálogo (o la herramienta de productos de prueba) llega a la pantalla.
         if (fuente != null) viewModelScope.launch { fuente.filterNotNull().collect { piso.cargarCatalogo(it) } }
         // En otra sucursal, las impresiones de la de antes salen del ticket (allá no se cobran).
@@ -477,6 +498,12 @@ private fun deLaSucursal(llave: String, conexion: Conexion): String =
 private const val ULTIMA_CAJA = "ultima-caja"
 private const val ULTIMA_CAJA_COBRO = "ultima-caja-cobro"
 private const val ULTIMA_CAJA_CONTEO = "ultima-caja-conteo"
+
+/** El Id del ticket y lo que salió sin respuesta ([IdsDeTicket]), en JSON. */
+private const val IDS_DEL_TICKET = "ticket-ids"
+
+/** La etiqueta del registro de lo que no se pudo leer o guardar del Id del ticket: `adb logcat -s IdsDeTicket`. */
+private const val ETIQUETA_IDS = "IdsDeTicket"
 
 /** El id de la lista de conteo que se está mandando y la firma de esa lista ([IdDeConteo]). */
 private const val ID_CONTEO = "conteo-id"
