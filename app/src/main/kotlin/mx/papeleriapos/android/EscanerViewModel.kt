@@ -117,8 +117,11 @@ class EscanerViewModel(
         IdsDeTicket(
             leer = { p.getString(IDS_DEL_TICKET, null) },
             guardar = { texto ->
-                // Sin disco (lleno, o un error de Android) el Id sigue en memoria y la venta no se detiene; queda en el registro.
-                if (!p.edit().putString(IDS_DEL_TICKET, texto).commit()) Log.w(ETIQUETA_IDS, "No se pudo guardar el Id del ticket en el disco.")
+                // Sin disco (lleno, o un error de Android) queda en el registro, y lo que iba a salir a cobrar o a mandar no
+                // sale (IdsDeTicket.salio): si la app se cerrara, no quedaría en duda.
+                p.edit().putString(IDS_DEL_TICKET, texto).commit().also { quedo ->
+                    if (!quedo) Log.w(ETIQUETA_IDS, "No se pudo guardar el Id del ticket en el disco.")
+                }
             },
             caja = { Conexion.del(app).estado.value.alta?.caja?.id },
             alFallar = { Log.w(ETIQUETA_IDS, it) },

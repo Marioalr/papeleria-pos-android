@@ -41,6 +41,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -191,7 +192,7 @@ class UnSoloCobroTest {
 
     /** Como en la app: la pantalla avisa al vaciarse el ticket ([Piso.alVaciarse]) y el siguiente lleva otro Id. */
     private fun ids(caja: () -> String? = { null }) =
-        IdsDeTicket(leer = { disco }, guardar = { disco = it }, caja = caja, reloj = { ahora }) { "id-${++dados}" }.also { p.alVaciarse = it::vaciado }
+        IdsDeTicket(leer = { disco }, guardar = { disco = it; true }, caja = caja, reloj = { ahora }) { "id-${++dados}" }.also { p.alVaciarse = it::vaciado }
 
     private fun TestScope.cobrador(s: Servicio, ids: IdsDeTicket) = Cobrador(s, this, { null }, {}, ids, alCobrarse = p::cobrado)
 
@@ -518,7 +519,7 @@ class UnSoloCobroTest {
             ids.noSeCobro("negado-$i")
         }
         ids.salio("otro", cobro = true, Contenido(), 100)
-        val guardado = IdsDeTicket(leer = { disco }, guardar = {})
+        val guardado = IdsDeTicket(leer = { disco }, guardar = { true })
         assertEquals(listOf("otro"), guardado.porPreguntar().keys.toList())
         val negadas = JsonDelPos.decodeFromString(IdsGuardados.serializer(), disco!!).sinRespuesta.filter { it.negada }
         assertEquals(IdsDeTicket.NEGADAS_GUARDADAS, negadas.size)
@@ -789,7 +790,7 @@ class UnSoloCobroTest {
     @Test
     fun `solo se pregunta en la sucursal donde salio`() {
         var caja: String? = "cel-matriz"
-        val ids = IdsDeTicket(leer = { disco }, guardar = { disco = it }, caja = { caja }) { "id-${++dados}" }
+        val ids = IdsDeTicket(leer = { disco }, guardar = { disco = it; true }, caja = { caja }) { "id-${++dados}" }
         val contenido = Contenido.de(ListaLecturas().sumar(cuaderno.clave, Simbologia.EAN_13, 1L))
         val id = ids.delTicket(contenido)
         ids.salio(id, cobro = true, contenido, 4600)
@@ -835,6 +836,7 @@ class UnSoloCobroTest {
                 guardar = { texto ->
                     momentos += Triple(listaEnDisco.takeIf { it.exists() }?.readText(), archivoIds.takeIf { it.exists() }?.readText(), texto!!)
                     archivoIds.writeText(texto)
+                    true
                 },
                 reloj = { ahora },
             ) { "id-${++dados}" }
@@ -863,7 +865,7 @@ class UnSoloCobroTest {
                 val l = ListasCompartidas.enCarpeta(dir).also { abiertas += it }
                 esperar("leer las listas en $nombre") { l.cargadas }
                 val pantalla = Piso(l.venta, l.conteo, Almacen(), ModoApp.VENTA) { hora }.also { it.cargarCatalogo(catalogo) }
-                val i = IdsDeTicket(leer = { texto }, guardar = { texto = it }, reloj = { ahora }) { "id-${++dados}" }
+                val i = IdsDeTicket(leer = { texto }, guardar = { texto = it; true }, reloj = { ahora }) { "id-${++dados}" }
                 pantalla.alVaciarse = i::vaciado
                 assertTrue("Lo cobrado sigue en duda", i.porPreguntar().containsKey(id))
                 return Reabierta(l, pantalla, i, Cobrador(s, this, { null }, {}, i, alCobrarse = pantalla::cobrado, ticketEnDisco = { l.guardarYa(Modo.VENTA) }))
@@ -906,6 +908,165 @@ class UnSoloCobroTest {
 
     /** Lo que se vuelve a abrir del disco en la prueba de arriba. */
     private data class Reabierta(val listas: ListasCompartidas, val piso: Piso, val ids: IdsDeTicket, val cobro: Cobrador)
+
+    // ---- 0.5.11: lo que no queda en el disco ----
+
+    /**
+     * El almacenamiento falla al guardar el ticket cobrado (sin espacio, un error de Android): el Id no se cierra, sigue en
+     * duda, y la lista se vuelve a escribir sola cuando se puede. Si la app se cerrara mientras, al volver se preguntaría
+     * por ese cobro en lugar de cobrarlo otra vez. Con la lista en una carpeta de verdad.
+     */
+    @Test
+    fun `si el ticket cobrado no queda en el disco, su Id sigue en duda y la lista se vuelve a escribir`() = runTest(hilo) {
+        val carpeta = java.nio.file.Files.createTempDirectory("sin-espacio").toFile()
+        // Un archivo donde va la carpeta de las listas: ahí no se puede escribir, como con el almacenamiento lleno.
+        val bloqueada = java.io.File(carpeta, "listas").apply { writeText("") }
+        val listaEnDisco = java.io.File(bloqueada, "venta.csv")
+        val fallas = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val listas = ListasCompartidas.enCarpeta(bloqueada, reintentoMs = 20) { texto, _ -> fallas += texto }
+        try {
+            esperar("leer las listas") { listas.cargadas }
+            val piso = Piso(listas.venta, listas.conteo, Almacen(), ModoApp.VENTA) { hora }.also { it.cargarCatalogo(catalogo) }
+            val ids = IdsDeTicket(leer = { disco }, guardar = { disco = it; true }, reloj = { ahora }) { "id-${++dados}" }
+            piso.alVaciarse = ids::vaciado
+            val s = Servicio().apply { preguntar = ::comoLaRuta }
+            // Lo que contestó cada escritura del ticket (true: quedó en el disco).
+            val escritos = ArrayList<Boolean>()
+            val c = Cobrador(s, this, { null }, {}, ids, alCobrarse = piso::cobrado, ticketEnDisco = { listas.guardarYa(Modo.VENTA).also { escritos += it } })
+
+            assertTrue(piso.alLeer(cuaderno.clave, Simbologia.EAN_13, ++hora))
+            piso.abrir(Hoja.Cobrar)
+            c.abrir(listas.venta.value, catalogo, piso.impresiones.value)
+            esperar("la cotización") { c.estado.value.cotizacion != null }
+            c.cobrar()
+            esperar("el cobro") { c.estado.value.cobrada != null && escritos.size == 1 }
+            val id = s.cobros.single().id
+            assertEquals("El ticket no quedó en el disco", listOf(false), escritos)
+            assertTrue("Quedó en el registro", fallas.isNotEmpty())
+            assertTrue("Su Id sigue en duda", ids.porPreguntar().containsKey(id))
+            assertTrue(listas.venta.value.renglones.isEmpty())
+
+            // Otro ticket, todavía sin espacio: al abrir «Cobrar» se pregunta por aquel, ya cobrado, y sigue en duda.
+            piso.cerrarHoja()
+            assertTrue(piso.alLeer(lapiz.clave, Simbologia.EAN_13, ++hora))
+            piso.abrir(Hoja.Cobrar)
+            c.abrir(listas.venta.value, catalogo, piso.impresiones.value)
+            esperar("la pregunta sin espacio") { c.estado.value.cotizacion != null && escritos.size == 2 }
+            assertEquals(listOf(false, false), escritos)
+            assertEquals("El ticket anterior sí se cobró: folio 1 · \$46.00.", c.estado.value.nota)
+            assertTrue("Sigue en duda", ids.porPreguntar().containsKey(id))
+
+            // Ya hay espacio: la lista se vuelve a escribir sola, sin otro cambio.
+            assertTrue(bloqueada.delete())
+            esperar("la lista otra vez en el disco") { listaEnDisco.exists() }
+            assertEquals(listOf(lapiz.clave), ListaLecturas.deTexto(listaEnDisco.readText()).renglones.map { it.codigo })
+
+            // Al volver a abrir «Cobrar» se pregunta otra vez: ahora el ticket queda en el disco y el Id se cierra.
+            piso.cerrarHoja()
+            piso.abrir(Hoja.Cobrar)
+            c.abrir(listas.venta.value, catalogo, piso.impresiones.value)
+            esperar("la pregunta con espacio") { c.estado.value.cotizacion != null && escritos.size == 3 }
+            assertEquals(listOf(false, false, true), escritos)
+            assertTrue("Ya no está en duda", ids.porPreguntar().isEmpty())
+            assertEquals("El cuaderno se cobró una sola vez", 1, s.ventas.size)
+            assertEquals(listOf(lapiz.clave), listas.venta.value.renglones.map { it.codigo })
+        } finally {
+            withContext(NonCancellable) { listas.guardarYa(Modo.VENTA) }
+            carpeta.deleteRecursively()
+        }
+    }
+
+    /** Un [IdsDeTicket] cuyo disco guarda solo mientras [hayEspacio]: sin espacio, como `commit()` en false. */
+    private fun idsConDisco(hayEspacio: () -> Boolean) =
+        IdsDeTicket(leer = { disco }, guardar = { texto -> hayEspacio().also { if (it) disco = texto } }, reloj = { ahora }) { "id-${++dados}" }
+            .also { p.alVaciarse = it::vaciado }
+
+    /** Sin espacio para guardar que sale (`commit()` en false): no se cobra, y la hoja dice que no se cobró y cómo seguir. */
+    @Test
+    fun `sin espacio para guardar que sale el cobro, no se manda y la hoja dice que no se cobro y como seguir`() = runTest(hilo) {
+        val ids = idsConDisco { false }
+        leer(cuaderno)
+        val s = Servicio()
+        val c = cobrador(s, ids)
+        abrirYCobrar(c)
+        assertTrue("No se mandó", s.cobros.isEmpty())
+        val error = c.estado.value.error!!
+        assertEquals(Cobrador.SIN_DISCO, error)
+        assertTrue("Dice que no se cobró", error.startsWith("No se cobró"))
+        assertTrue("Y cómo seguir", error.contains("Libera espacio") && error.contains("cóbralo en la caja"))
+        assertFalse(c.estado.value.cobrando)
+        assertNull(c.estado.value.cobrada)
+        assertTrue("Nada en duda: no salió", ids.porPreguntar().isEmpty())
+        assertNull("Nada en el disco", disco)
+        assertEquals("El ticket se queda como estaba", listOf(cuaderno.clave), venta.value.renglones.map { it.codigo })
+    }
+
+    /** Lo mismo al mandar a una caja, que usa los mismos Ids: no se manda, y el envío dice cómo seguir. */
+    @Test
+    fun `sin espacio para guardar que sale el ticket a una caja, no se manda y dice como seguir`() = runTest(hilo) {
+        var hayEspacio = false
+        val ids = idsConDisco { hayEspacio }
+        leer(cuaderno)
+        val caja = Caja()
+        val m = Mandador(caja, this, { null }, {}, ids)
+        p.abrir(Hoja.Mandar)
+        m.cargar()
+        advanceUntilIdle()
+        m.mandar(venta.value, catalogo, p.impresiones.value, p::mandado)
+        advanceUntilIdle()
+        assertTrue("No se mandó", caja.mandadas.isEmpty())
+        val error = m.estado.value.error!!
+        assertEquals(Mandador.SIN_DISCO, error)
+        assertTrue(error.startsWith("No se mandó") && error.contains("Libera espacio") && error.contains("cóbralo en la caja"))
+        assertFalse(m.estado.value.mandando)
+        assertTrue(ids.porPreguntar().isEmpty())
+        assertEquals(listOf(cuaderno.clave), venta.value.renglones.map { it.codigo })
+        // Con espacio otra vez, sale normal y una sola vez.
+        hayEspacio = true
+        m.mandar(venta.value, catalogo, p.impresiones.value, p::mandado)
+        advanceUntilIdle()
+        assertEquals(1, caja.mandadas.size)
+        assertTrue(venta.value.renglones.isEmpty())
+    }
+
+    /** El ticket no se queda atorado: liberado el espacio, el siguiente intento cobra normal, una sola vez, sin preguntas. */
+    @Test
+    fun `con espacio otra vez, el ticket que no salio se cobra normal y una sola vez`() = runTest(hilo) {
+        var hayEspacio = false
+        val ids = idsConDisco { hayEspacio }
+        leer(cuaderno)
+        val s = Servicio().apply { preguntar = ::comoLaRuta }
+        val c = cobrador(s, ids)
+        abrirYCobrar(c)
+        assertEquals(Cobrador.SIN_DISCO, c.estado.value.error)
+        hayEspacio = true
+        // Como el cajero: vuelve a tocar «Cobrar» (la hoja se vuelve a abrir) y cobra.
+        p.cerrarHoja()
+        abrirYCobrar(c)
+        assertTrue("No había nada que preguntar", s.preguntas.isEmpty())
+        assertEquals(1, s.cobros.size)
+        assertEquals(1, s.ventas.size)
+        assertNotNull(c.estado.value.cobrada)
+        assertNull(c.estado.value.error)
+        assertTrue(venta.value.renglones.isEmpty())
+        assertTrue("Y su Id se cerró", ids.porPreguntar().isEmpty())
+    }
+
+    @Test
+    fun `si el ticket mandado no queda en el disco, su Id sigue en duda`() = runTest(hilo) {
+        val ids = ids()
+        leer(cuaderno)
+        val caja = Caja()
+        val m = Mandador(caja, this, { null }, {}, ids, ticketEnDisco = { false })
+        p.abrir(Hoja.Mandar)
+        m.cargar()
+        advanceUntilIdle()
+        m.mandar(venta.value, catalogo, p.impresiones.value, p::mandado)
+        advanceUntilIdle()
+        assertEquals(1, caja.mandadas.size)
+        assertTrue(venta.value.renglones.isEmpty())
+        assertEquals(listOf(caja.mandadas.single().id), ids.porPreguntar().keys.toList())
+    }
 
     // ---- Revisión del PR: otra sucursal ----
 

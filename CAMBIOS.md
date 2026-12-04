@@ -2,7 +2,19 @@
 
 Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más nueva va arriba.
 
-## 0.5.10 (sin publicar)
+## 0.5.11 (sin publicar)
+
+- **Sin espacio en el celular, tampoco se cobra dos veces** (auditoría 2, A5-01).
+  - Si el celular no puede guardar que un cobro o un envío a una caja va a salir (almacenamiento lleno, un error de
+    Android), no lo manda. Antes se mandaba igual y, si la app se cerraba, ya no quedaba en duda. La hoja dice «No se
+    cobró» (o «No se mandó») y cómo seguir: liberar espacio y volver a intentar, o cobrarlo en la caja. El ticket se
+    queda como estaba: con espacio otra vez, el siguiente intento cobra o manda normal, una sola vez.
+  - Si el ticket, ya sin lo cobrado o lo mandado, no se pudo guardar en el celular, ese cobro se queda «en duda»: al abrir
+    «Cobrar» se pregunta por él y no se vuelve a cobrar, aunque la app se haya cerrado.
+  - El ticket o el conteo que no se pudo guardar se vuelve a intentar solo cada 5 segundos, hasta que quede; antes
+    esperaba al siguiente cambio.
+
+## 0.5.10
 
 - **Un cobro que se quedó sin respuesta no se cobra dos veces** (auditoría 2, A5-01).
   - El Id del ticket se guarda en el celular con el ticket. No cambia al agregar, quitar o mover renglones, ni si Android

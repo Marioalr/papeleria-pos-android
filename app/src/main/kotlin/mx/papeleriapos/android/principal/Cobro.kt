@@ -174,10 +174,11 @@ class Cobrador(
      */
     private val alCobrarse: (LoCobrado) -> Boolean = { true },
     /**
-     * Espera a que el ticket, sin lo cobrado, esté en el disco. Hasta entonces el Id no se cierra: si la app se cierra en
-     * medio, el ticket sigue con su Id en duda y al abrir «Cobrar» se pregunta por él (no se cobra otra vez).
+     * Espera a que el ticket, sin lo cobrado, esté en el disco, y dice si quedó. Hasta entonces el Id no se cierra (y si no
+     * quedó, tampoco): si la app se cierra en medio, el ticket sigue con su Id en duda y al abrir «Cobrar» se pregunta por
+     * él (no se cobra otra vez).
      */
-    private val ticketEnDisco: suspend () -> Unit = {},
+    private val ticketEnDisco: suspend () -> Boolean = { true },
 ) {
     private val _estado = MutableStateFlow(EstadoCobro(imprimir = imprimirDeFabrica()))
     val estado: StateFlow<EstadoCobro> = _estado.asStateFlow()
@@ -290,10 +291,9 @@ class Cobrador(
                         }
                     }
                     // Primero el ticket sin lo cobrado en el disco, y después se cierra el Id (sin cortarse a la mitad si la hoja
-                    // se vuelve a abrir).
+                    // se vuelve a abrir). Si no quedó en el disco, el Id sigue en duda y se vuelve a preguntar.
                     withContext(NonCancellable) {
-                        ticketEnDisco()
-                        ids.cerrar(id)
+                        if (ticketEnDisco()) ids.cerrar(id)
                     }
                     if (esteTicket) return true
                     notas += if (venta.cancelada) "El ticket anterior se cobró con el folio ${venta.folio} y la cancelaron en la ${venta.caja}."
@@ -328,7 +328,7 @@ class Cobrador(
     /**
      * Cobra. Si el servicio lo cobró, [alCobrarse] (la pantalla quita del ticket lo cobrado y enseña «Cobrado») y [alCobrar];
      * si no, el error se queda en la hoja y el ticket, en el celular. Antes de mandarlo se anota que salió: si no contesta
-     * (o Android cierra la app), queda en duda con su Id.
+     * (o Android cierra la app), queda en duda con su Id. Si eso no queda en el disco, no se manda ([SIN_DISCO]).
      */
     fun cobrar(alCobrar: (VentaCobradaDto) -> Unit = {}) {
         val e = _estado.value
@@ -344,7 +344,10 @@ class Cobrador(
             ids.delTicket(lleva), renglones, listOf(cobro), caja = caja.id, totalVisto = e.total, imprimir = e.pideTicket,
             impresiones = impresiones.delModulo, impresionesControlPrint = impresiones.controlPrint,
         )
-        val salida = ids.salio(solicitud.id, cobro = true, lleva, e.total)
+        val salida = ids.salio(solicitud.id, cobro = true, lleva, e.total) ?: run {
+            _estado.update { it.copy(error = SIN_DISCO) }
+            return
+        }
         _estado.update { it.copy(cobrando = true, error = null) }
         trabajo = alcance.launch {
             try {
@@ -371,10 +374,9 @@ class Cobrador(
                 }
                 alCobrar(venta)
                 // Primero el ticket sin lo cobrado en el disco, y después se cierra el Id (sin cortarse a la mitad si la hoja
-                // se vuelve a abrir).
+                // se vuelve a abrir). Si no quedó en el disco, el Id sigue en duda: al abrir «Cobrar» se pregunta por él.
                 withContext(NonCancellable) {
-                    ticketEnDisco()
-                    ids.cerrar(solicitud.id)
+                    if (ticketEnDisco()) ids.cerrar(solicitud.id)
                 }
             } catch (ex: CancellationException) {
                 throw ex
@@ -480,6 +482,13 @@ class Cobrador(
         /** Lo que se dice de un ticket que salió a cobrar en otra sucursal sin respuesta: aquí sería otra venta. */
         const val EN_DUDA_EN_OTRA_SUCURSAL =
             "Este ticket salió a cobrar en otra sucursal y no se sabe si se cobró: revísalo allá antes de cobrarlo aquí."
+
+        /**
+         * El celular no pudo guardar que el cobro sale (sin espacio, un error de Android): no se manda, y se dice cómo seguir.
+         * Si la app se cerrara con un cobro mandado sin guardar, no quedaría en duda y se podría cobrar otra vez.
+         */
+        const val SIN_DISCO =
+            "No se cobró: el celular no pudo guardar el cobro antes de mandarlo (¿sin espacio?). Libera espacio y vuelve a tocar «Cobrar», o cóbralo en la caja."
 
         const val CODIGO_IMPRESIONES = "impresiones"
         const val CODIGO_CONTROL_PRINT = "control-print"
