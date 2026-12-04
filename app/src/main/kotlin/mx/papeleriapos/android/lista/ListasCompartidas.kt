@@ -2,6 +2,7 @@ package mx.papeleriapos.android.lista
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,6 +42,11 @@ class ListasCompartidas internal constructor(
     @Volatile var cargadas: Boolean = almacen == null
         private set
 
+    private val carga = CompletableDeferred<Unit>().apply { if (almacen == null) complete(Unit) }
+
+    /** Espera a que se junte lo guardado en disco con lo de este proceso ([cargadas]). */
+    suspend fun esperarCarga() = carga.await()
+
     fun de(modo: Modo): MutableStateFlow<ListaLecturas> = if (modo == Modo.VENTA) venta else conteo
 
     /**
@@ -70,7 +76,10 @@ class ListasCompartidas internal constructor(
                         escrita = l
                     }
                 }
-                if (i == Modo.entries.lastIndex) cargadas = true
+                if (i == Modo.entries.lastIndex) {
+                    cargadas = true
+                    carga.complete(Unit)
+                }
             }
         }
     }

@@ -619,7 +619,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                         if (cobrada == null) LaunchedEffect(Unit) { piso.cerrarHoja() } else HojaCobrado(
                             cobrada, pidioImprimir = cobro.pideTicket, impresion = cobro.impresion, imprimiendo = cobro.imprimiendo,
                             errorDeImpresion = cobro.errorDeImpresion, quedan = ticket.total, exacto = cobro.cobradoExacto,
-                            alImprimir = { vm.cobrador.imprimirTicket() },
+                            sinGuardar = cobro.ticketSinGuardar, alImprimir = { vm.cobrador.imprimirTicket() },
                         ) { piso.cerrarHoja(hizoAlgo = true) }
                     }
                     Hoja.Menu -> ElMenu(vm, piso, modo, conteo.total, conteo.renglones.size, catalogo, dePrueba, accionesMenu)

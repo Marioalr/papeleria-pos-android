@@ -9,8 +9,12 @@ Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más
     Android), no lo manda. Antes se mandaba igual y, si la app se cerraba, ya no quedaba en duda. La hoja dice «No se
     cobró» (o «No se mandó») y cómo seguir: liberar espacio y volver a intentar, o cobrarlo en la caja. El ticket se
     queda como estaba: con espacio otra vez, el siguiente intento cobra o manda normal, una sola vez.
-  - Si el ticket, ya sin lo cobrado o lo mandado, no se pudo guardar en el celular, ese cobro se queda «en duda»: al abrir
-    «Cobrar» se pregunta por él y no se vuelve a cobrar, aunque la app se haya cerrado.
+  - Si después de cobrar el ticket, ya sin lo cobrado, no se pudo guardar en el celular, «Cobrado» lo dice: «El celular
+    no pudo guardar el ticket después del cobro (¿sin espacio?): libera espacio.» Mientras la app siga abierta, lo cobrado
+    ya salió del ticket: no se vuelve a quitar ni se pregunta por ello, y «Cobrar» repite el aviso hasta que se guarde.
+  - Si la app se cerró antes de guardarlo, al abrirla ese ticket se reconoce en cuanto se lee, aunque luego se toque: al
+    abrir «Cobrar» sale lo ya cobrado y se cobra solo lo nuevo. Vale también pasado un día. Un ticket mandado a una caja
+    también sigue con su Id: cobrarlo aquí es la misma venta que la de la caja.
   - El ticket o el conteo que no se pudo guardar se vuelve a intentar solo cada 5 segundos, hasta que quede; antes
     esperaba al siguiente cambio.
 

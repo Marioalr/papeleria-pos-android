@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -185,6 +186,9 @@ class UnSoloCobroTest {
 
     /** Lo que está en el disco del celular: el texto de [IdsDeTicket]. Sobrevive a [IdsDeTicket] nuevos, como a cerrar la app. */
     private var disco: String? = null
+
+    /** Lo que `commit()` deja en su mapa en memoria aunque no escriba: lo que lee otro [IdsDeTicket] en el mismo proceso. */
+    private var mapa: String? = null
     private var dados = 0
 
     /** El reloj de [IdsDeTicket]: la hora de cada salida (el plazo y la espera para negar). */
@@ -943,30 +947,35 @@ class UnSoloCobroTest {
             val id = s.cobros.single().id
             assertEquals("El ticket no quedó en el disco", listOf(false), escritos)
             assertTrue("Quedó en el registro", fallas.isNotEmpty())
+            assertTrue("«Cobrado» lo dice", c.estado.value.ticketSinGuardar)
             assertTrue("Su Id sigue en duda", ids.porPreguntar().containsKey(id))
             assertTrue(listas.venta.value.renglones.isEmpty())
 
-            // Otro ticket, todavía sin espacio: al abrir «Cobrar» se pregunta por aquel, ya cobrado, y sigue en duda.
+            // Otro ticket, todavía sin espacio: aquel ya salió en este proceso, así que no se pregunta por él; se intenta
+            // guardar otra vez, sigue en duda y la nota dice por qué.
             piso.cerrarHoja()
             assertTrue(piso.alLeer(lapiz.clave, Simbologia.EAN_13, ++hora))
             piso.abrir(Hoja.Cobrar)
             c.abrir(listas.venta.value, catalogo, piso.impresiones.value)
-            esperar("la pregunta sin espacio") { c.estado.value.cotizacion != null && escritos.size == 2 }
+            esperar("abrir sin espacio") { c.estado.value.cotizacion != null && escritos.size == 2 }
             assertEquals(listOf(false, false), escritos)
-            assertEquals("El ticket anterior sí se cobró: folio 1 · \$46.00.", c.estado.value.nota)
+            assertTrue("No se preguntó", s.preguntas.isEmpty())
+            assertEquals(Cobrador.TICKET_SIN_GUARDAR, c.estado.value.nota)
             assertTrue("Sigue en duda", ids.porPreguntar().containsKey(id))
+            assertNotEquals("El ticket que sigue lleva otro Id", id, ids.ticket())
 
             // Ya hay espacio: la lista se vuelve a escribir sola, sin otro cambio.
             assertTrue(bloqueada.delete())
             esperar("la lista otra vez en el disco") { listaEnDisco.exists() }
             assertEquals(listOf(lapiz.clave), ListaLecturas.deTexto(listaEnDisco.readText()).renglones.map { it.codigo })
 
-            // Al volver a abrir «Cobrar» se pregunta otra vez: ahora el ticket queda en el disco y el Id se cierra.
+            // Al volver a abrir «Cobrar», el ticket ya queda en el disco y el Id se cierra.
             piso.cerrarHoja()
             piso.abrir(Hoja.Cobrar)
             c.abrir(listas.venta.value, catalogo, piso.impresiones.value)
-            esperar("la pregunta con espacio") { c.estado.value.cotizacion != null && escritos.size == 3 }
+            esperar("abrir con espacio") { c.estado.value.cotizacion != null && escritos.size == 3 }
             assertEquals(listOf(false, false, true), escritos)
+            assertNull(c.estado.value.nota)
             assertTrue("Ya no está en duda", ids.porPreguntar().isEmpty())
             assertEquals("El cuaderno se cobró una sola vez", 1, s.ventas.size)
             assertEquals(listOf(lapiz.clave), listas.venta.value.renglones.map { it.codigo })
@@ -976,10 +985,22 @@ class UnSoloCobroTest {
         }
     }
 
-    /** Un [IdsDeTicket] cuyo disco guarda solo mientras [hayEspacio]: sin espacio, como `commit()` en false. */
+    /**
+     * Un [IdsDeTicket] cuyo disco guarda solo mientras [hayEspacio]. Sin espacio falla como `commit()`: da false, pero su mapa
+     * en memoria ([mapa], lo que lee otro en el mismo proceso) se queda con el texto nuevo.
+     */
     private fun idsConDisco(hayEspacio: () -> Boolean) =
-        IdsDeTicket(leer = { disco }, guardar = { texto -> hayEspacio().also { if (it) disco = texto } }, reloj = { ahora }) { "id-${++dados}" }
-            .also { p.alVaciarse = it::vaciado }
+        IdsDeTicket(
+            leer = { mapa },
+            guardar = { texto ->
+                mapa = texto
+                hayEspacio().also { if (it) disco = texto }
+            },
+            reloj = { ahora },
+        ) { "id-${++dados}" }.also { p.alVaciarse = it::vaciado }
+
+    /** Lo que vería otro [IdsDeTicket] del mismo proceso (otra pantalla): lo que quedó en [mapa]. */
+    private fun enElMismoProceso() = IdsDeTicket(leer = { mapa }, reloj = { ahora })
 
     /** Sin espacio para guardar que sale (`commit()` en false): no se cobra, y la hoja dice que no se cobró y cómo seguir. */
     @Test
@@ -998,6 +1019,7 @@ class UnSoloCobroTest {
         assertNull(c.estado.value.cobrada)
         assertTrue("Nada en duda: no salió", ids.porPreguntar().isEmpty())
         assertNull("Nada en el disco", disco)
+        assertTrue("Ni en lo que lee otra pantalla del mismo proceso", enElMismoProceso().porPreguntar().isEmpty())
         assertEquals("El ticket se queda como estaba", listOf(cuaderno.clave), venta.value.renglones.map { it.codigo })
     }
 
@@ -1020,6 +1042,7 @@ class UnSoloCobroTest {
         assertTrue(error.startsWith("No se mandó") && error.contains("Libera espacio") && error.contains("cóbralo en la caja"))
         assertFalse(m.estado.value.mandando)
         assertTrue(ids.porPreguntar().isEmpty())
+        assertTrue(enElMismoProceso().porPreguntar().isEmpty())
         assertEquals(listOf(cuaderno.clave), venta.value.renglones.map { it.codigo })
         // Con espacio otra vez, sale normal y una sola vez.
         hayEspacio = true
@@ -1039,6 +1062,7 @@ class UnSoloCobroTest {
         val c = cobrador(s, ids)
         abrirYCobrar(c)
         assertEquals(Cobrador.SIN_DISCO, c.estado.value.error)
+        assertTrue(enElMismoProceso().porPreguntar().isEmpty())
         hayEspacio = true
         // Como el cajero: vuelve a tocar «Cobrar» (la hoja se vuelve a abrir) y cobra.
         p.cerrarHoja()
@@ -1050,6 +1074,182 @@ class UnSoloCobroTest {
         assertNull(c.estado.value.error)
         assertTrue(venta.value.renglones.isEmpty())
         assertTrue("Y su Id se cerró", ids.porPreguntar().isEmpty())
+    }
+
+    /**
+     * Se cobró, el ticket sin lo cobrado no quedó en el disco y la app se cerró. Al abrir, el ticket de antes toma su Id en
+     * duda en cuanto se lee ([IdsDeTicket.ligarAlAbrir], como `EscanerViewModel`). Aunque luego se toque (el siguiente
+     * cliente lleva lo mismo), al abrir «Cobrar» sale lo ya cobrado por su número y se cobra solo lo nuevo.
+     */
+    @Test
+    fun `tras cerrarse la app con el ticket cobrado sin guardar, aunque se toque se cobra solo lo nuevo`() = runTest(hilo) {
+        val carpeta = java.nio.file.Files.createTempDirectory("ticket-sin-guardar").toFile()
+        // Un directorio donde va el temporal de la lista: ahí no se puede escribir, como con el almacenamiento lleno.
+        val bloqueo = java.io.File(carpeta, "venta.csv.tmp")
+        val abiertas = ArrayList<ListasCompartidas>()
+        try {
+            val listas = ListasCompartidas.enCarpeta(carpeta, reintentoMs = 20) { _, _ -> }.also { abiertas += it }
+            esperar("leer las listas") { listas.cargadas }
+            val piso = Piso(listas.venta, listas.conteo, Almacen(), ModoApp.VENTA) { hora }.also { it.cargarCatalogo(catalogo) }
+            var idsEnDisco: String? = null
+            val ids = IdsDeTicket(leer = { idsEnDisco }, guardar = { idsEnDisco = it; true }, reloj = { ahora }) { "id-${++dados}" }
+            piso.alVaciarse = ids::vaciado
+            val s = Servicio().apply { preguntar = ::comoLaRuta }
+            val c = Cobrador(s, this, { null }, {}, ids, alCobrarse = piso::cobrado, ticketEnDisco = { listas.guardarYa(Modo.VENTA) })
+            assertTrue(piso.alLeer(cuaderno.clave, Simbologia.EAN_13, ++hora))
+            assertTrue("El ticket ya está en el disco", listas.guardarYa(Modo.VENTA))
+            bloqueo.mkdirs()
+            piso.abrir(Hoja.Cobrar)
+            c.abrir(listas.venta.value, catalogo, piso.impresiones.value)
+            esperar("la cotización") { c.estado.value.cotizacion != null }
+            c.cobrar()
+            esperar("el cobro sin guardar") { c.estado.value.ticketSinGuardar }
+            assertNotNull(c.estado.value.cobrada)
+            // La app se cierra aquí: en el disco quedan el ticket de antes del cobro y los Ids con ese cobro en duda.
+            val listaEnDisco = java.io.File(carpeta, "venta.csv").readText()
+            assertTrue(listaEnDisco.contains(cuaderno.clave))
+            var idsOtra = idsEnDisco
+
+            // Se abre otra vez con lo del disco y, como la app, el ticket recién leído toma su Id.
+            val otra = java.io.File(carpeta, "otra").apply { mkdirs() }
+            java.io.File(otra, "venta.csv").writeText(listaEnDisco)
+            val listas2 = ListasCompartidas.enCarpeta(otra).also { abiertas += it }
+            esperar("leer las listas otra vez") { listas2.cargadas }
+            val ids2 = IdsDeTicket(leer = { idsOtra }, guardar = { idsOtra = it; true }, reloj = { ahora }) { "id-${++dados}" }
+            ids2.ligarAlAbrir(Contenido.de(listas2.venta.value))
+            val piso2 = Piso(listas2.venta, listas2.conteo, Almacen(), ModoApp.VENTA) { hora }.also { it.cargarCatalogo(catalogo) }
+            piso2.alVaciarse = ids2::vaciado
+            // El siguiente cliente lleva otro cuaderno: el renglón cambia.
+            assertTrue(piso2.alLeer(cuaderno.clave, Simbologia.EAN_13, ++hora))
+            assertEquals(1, listas2.venta.value.renglones.size)
+            assertEquals(2, listas2.venta.value.total)
+            val c2 = Cobrador(s, this, { null }, {}, ids2, alCobrarse = piso2::cobrado, ticketEnDisco = { listas2.guardarYa(Modo.VENTA) })
+            piso2.abrir(Hoja.Cobrar)
+            c2.abrir(listas2.venta.value, catalogo, piso2.impresiones.value)
+            esperar("la pregunta") { c2.estado.value.cobrada != null && ids2.porPreguntar().isEmpty() }
+            assertTrue("Ya estaba cobrado", c2.estado.value.cobrada!!.yaCobrada)
+            assertEquals("Sale lo ya cobrado; queda el nuevo", 1, listas2.venta.value.total)
+
+            // Se cobra lo que queda.
+            piso2.cerrarHoja()
+            piso2.abrir(Hoja.Cobrar)
+            c2.abrir(listas2.venta.value, catalogo, piso2.impresiones.value)
+            esperar("la cotización del nuevo") { c2.estado.value.cotizacion != null }
+            c2.cobrar()
+            esperar("el cobro del nuevo") { c2.estado.value.cobrada?.yaCobrada == false && ids2.porPreguntar().isEmpty() }
+            assertEquals(2, s.ventas.size)
+            val cuadernos = s.ventas.values.sumOf { v -> v.renglones.filter { it.codigo == cuaderno.clave }.sumOf { it.cantidadMilesimas } }
+            assertEquals("Dos cuadernos, cada uno cobrado una vez", 2_000L, cuadernos)
+        } finally {
+            bloqueo.delete()
+            withContext(NonCancellable) { abiertas.forEach { it.guardarYa(Modo.VENTA) } }
+            carpeta.deleteRecursively()
+        }
+    }
+
+    /** Al preguntar por un cobro sin respuesta, ya estaba cobrado, pero el ticket sin lo cobrado no queda en el disco. */
+    @Test
+    fun `si al preguntar por un cobro ya hecho el ticket no queda en el disco, su Id sigue en duda`() = runTest(hilo) {
+        leer(cuaderno)
+        val ids = ids()
+        val s = Servicio().apply { preguntar = ::comoLaRuta; sinRespuesta = 1 }
+        abrirYCobrar(cobrador(s, ids))
+        val id = s.cobros.single().id
+        assertTrue(ids.porPreguntar().containsKey(id))
+        var hayEspacio = false
+        val c = Cobrador(s, this, { null }, {}, ids, alCobrarse = p::cobrado, ticketEnDisco = { hayEspacio })
+        p.cerrarHoja()
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo, p.impresiones.value)
+        advanceUntilIdle()
+        assertTrue(c.estado.value.cobrada!!.yaCobrada)
+        assertTrue("«Cobrado» lo dice", c.estado.value.ticketSinGuardar)
+        assertTrue("Sigue en duda", ids.porPreguntar().containsKey(id))
+        assertTrue("En este proceso ya salió", ids.yaQuitado(id))
+        assertEquals(1, s.preguntas.size)
+        // Con espacio, al abrir «Cobrar» otra vez se guarda y se cierra, sin volver a preguntar.
+        hayEspacio = true
+        p.cerrarHoja()
+        leer(lapiz)
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo, p.impresiones.value)
+        advanceUntilIdle()
+        assertEquals(1, s.preguntas.size)
+        assertTrue(ids.porPreguntar().isEmpty())
+        assertEquals(listOf(lapiz.clave), venta.value.renglones.map { it.codigo })
+    }
+
+    @Test
+    fun `al abrir, el ticket que trae tal cual lo que salio en duda toma su Id, aunque tenga mas de un dia`() {
+        val ids = ids()
+        leer(cuaderno)
+        val contenido = Contenido.de(venta.value)
+        val id = ids.delTicket(contenido)
+        ids.salio(id, cobro = true, contenido, 4600)
+        ids.vaciado()
+        ahora += IdsDeTicket.PLAZO_MS + 60_000
+        val otra = IdsDeTicket(leer = { disco }, guardar = { disco = it; true }, reloj = { ahora }) { "id-${++dados}" }
+        otra.ligarAlAbrir(Contenido())
+        assertNull("Un ticket vacío no toma Id", otra.ticket())
+        otra.ligarAlAbrir(contenido)
+        assertEquals(id, otra.ticket())
+        assertEquals("Lo del ticket de ahora no se suelta al día", listOf(id), otra.porPreguntar().keys.toList())
+        // Un ticket que ya tiene Id no cambia.
+        val nuevo = IdsDeTicket(leer = { null }, guardar = { true }) { "otro" }.apply { delTicket(Contenido()) }
+        nuevo.ligarAlAbrir(contenido)
+        assertEquals("otro", nuevo.ticket())
+    }
+
+    /**
+     * Sin guardar el ticket tras cobrar y sin cerrar la app: lo escaneado mientras se cobraba se queda y se cobra aparte. Lo
+     * cobrado ya salió del ticket en este proceso: no se pregunta por su Id ni se vuelve a quitar nada.
+     */
+    @Test
+    fun `sin guardar el ticket tras cobrar, lo escaneado mientras se cobraba no se quita otra vez y se cobra aparte`() = runTest(hilo) {
+        leer(cuaderno)
+        val s = Servicio().apply { preguntar = ::comoLaRuta; soltar = CompletableDeferred() }
+        val c = Cobrador(s, this, { null }, {}, ids(), alCobrarse = p::cobrado, ticketEnDisco = { false })
+        abrirYCobrar(c)
+        assertTrue(c.estado.value.cobrando)
+        p.cerrarHoja()
+        leer(cuaderno)
+        s.soltar!!.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(c.estado.value.ticketSinGuardar)
+        assertEquals("Queda la pieza que no entró", 1, venta.value.total)
+        s.soltar = null
+        p.cerrarHoja()
+        abrirYCobrar(c)
+        assertTrue("No se preguntó por lo que ya salió", s.preguntas.isEmpty())
+        assertEquals(2, s.ventas.size)
+        assertNotEquals(s.cobros[0].id, s.cobros[1].id)
+        val cuadernos = s.ventas.values.sumOf { v -> v.renglones.filter { it.codigo == cuaderno.clave }.sumOf { it.cantidadMilesimas } }
+        assertEquals("Cada pieza, cobrada una vez", 2_000L, cuadernos)
+        assertTrue(venta.value.renglones.isEmpty())
+    }
+
+    @Test
+    fun `una lista que no quedo en el disco se escribe en cuanto cambia, sin esperar el reintento`() = runTest(hilo) {
+        val carpeta = java.nio.file.Files.createTempDirectory("reintento").toFile()
+        val bloqueo = java.io.File(carpeta, "venta.csv.tmp")
+        val fallas = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val listas = ListasCompartidas.enCarpeta(carpeta, reintentoMs = 60_000) { texto, _ -> fallas += texto }
+        try {
+            esperar("leer las listas") { listas.cargadas }
+            bloqueo.mkdirs()
+            listas.venta.update { it.sumar(cuaderno.clave, Simbologia.EAN_13, ++hora) }
+            esperar("el primer intento") { fallas.isNotEmpty() }
+            // Ya se puede escribir, pero el reintento tardaría un minuto: un cambio nuevo corta la espera.
+            bloqueo.delete()
+            listas.venta.update { it.sumar(lapiz.clave, Simbologia.EAN_13, ++hora) }
+            val enDisco = java.io.File(carpeta, "venta.csv")
+            esperar("la lista nueva en el disco") { enDisco.exists() && enDisco.readText().contains(lapiz.clave) }
+            assertTrue(enDisco.readText().contains(cuaderno.clave))
+        } finally {
+            bloqueo.delete()
+            withContext(NonCancellable) { listas.guardarYa(Modo.VENTA) }
+            carpeta.deleteRecursively()
+        }
     }
 
     @Test
@@ -1065,7 +1265,10 @@ class UnSoloCobroTest {
         advanceUntilIdle()
         assertEquals(1, caja.mandadas.size)
         assertTrue(venta.value.renglones.isEmpty())
-        assertEquals(listOf(caja.mandadas.single().id), ids.porPreguntar().keys.toList())
+        val id = caja.mandadas.single().id
+        assertEquals("En el disco sigue en duda", listOf(id), ids.porPreguntar().keys.toList())
+        assertTrue("En este proceso ya salió", ids.yaQuitado(id))
+        assertNull("El ticket que sigue lleva otro Id", ids.ticket())
     }
 
     // ---- Revisión del PR: otra sucursal ----

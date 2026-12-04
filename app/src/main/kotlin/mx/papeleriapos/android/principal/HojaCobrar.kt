@@ -383,6 +383,8 @@ fun HojaCobrado(
     quedan: Int = 0,
     /** false: no se supo qué parte del ticket entró en esta venta ([EstadoCobro.cobradoExacto]). */
     exacto: Boolean = true,
+    /** El ticket sin lo cobrado no quedó guardado en el celular ([EstadoCobro.ticketSinGuardar]). */
+    sinGuardar: Boolean = false,
     alImprimir: () -> Unit = {},
     alCerrar: () -> Unit,
 ) {
@@ -443,6 +445,16 @@ fun HojaCobrado(
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.testTag("cobrado-quedan"),
+                )
+            }
+            // Se cobró, pero el celular no pudo guardar el ticket: que lo sepa y libere espacio.
+            if (sinGuardar) {
+                Text(
+                    Cobrador.TICKET_SIN_GUARDAR,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("cobrado-sin-guardar"),
                 )
             }
             if (enEfectivo && venta.cambioCentavos > 0) {

@@ -46,6 +46,7 @@ import mx.papeleriapos.android.principal.CambioDeSucursal
 import mx.papeleriapos.android.principal.Cobrador
 import mx.papeleriapos.android.cobros.RegistroDeCobros
 import mx.papeleriapos.android.principal.Contador
+import mx.papeleriapos.android.principal.Contenido
 import mx.papeleriapos.android.principal.IdDeConteo
 import mx.papeleriapos.android.principal.IdsDeTicket
 import mx.papeleriapos.android.principal.Mandador
@@ -126,6 +127,16 @@ class EscanerViewModel(
             caja = { Conexion.del(app).estado.value.alta?.caja?.id },
             alFallar = { Log.w(ETIQUETA_IDS, it) },
         )
+    }
+
+    init {
+        // En cuanto se lee el ticket del disco y antes de tocarlo: si trae tal cual lo que salió en duda, sigue siendo ese
+        // ticket aunque luego se toque (IdsDeTicket.ligarAlAbrir). Así lo ya cobrado que no alcanzó a guardarse fuera del
+        // ticket sale al preguntar por su Id, y no se cobra otra vez.
+        viewModelScope.launch {
+            listas.esperarCarga()
+            idsDeTicket.ligarAlAbrir(Contenido.de(listas.venta.value))
+        }
     }
 
     /** «¿A qué caja?»: manda el ticket con la llave del alta; recuerda la última caja usada. */
