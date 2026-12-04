@@ -3,6 +3,7 @@ package mx.papeleriapos.android.principal
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -10,6 +11,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import mx.papeleriapos.android.caja.CajaParaContarDto
 import mx.papeleriapos.android.caja.CajaParaMandarDto
 import mx.papeleriapos.android.caja.CanalDeCobrar
@@ -819,12 +821,13 @@ class UnSoloCobroTest {
     @Test
     fun `si la app se cierra al cerrar el Id, el ticket ya esta en el disco sin lo cobrado y no se cobra otra vez`() = runTest(hilo) {
         val carpeta = java.nio.file.Files.createTempDirectory("cobro-en-disco").toFile()
+        val abiertas = ArrayList<ListasCompartidas>()
         try {
             val archivoIds = java.io.File(carpeta, "ids.json")
             val listaEnDisco = java.io.File(carpeta, "venta.csv")
             // Cada vez que se guardan los Ids: lo que había en el disco justo antes (la lista y los Ids).
             val momentos = ArrayList<Triple<String?, String?, String>>()
-            val listas = ListasCompartidas.enCarpeta(carpeta)
+            val listas = ListasCompartidas.enCarpeta(carpeta).also { abiertas += it }
             esperar("leer las listas") { listas.cargadas }
             val piso = Piso(listas.venta, listas.conteo, Almacen(), ModoApp.VENTA) { hora }.also { it.cargarCatalogo(catalogo) }
             val ids = IdsDeTicket(
@@ -839,40 +842,70 @@ class UnSoloCobroTest {
             val s = Servicio().apply { preguntar = ::comoLaRuta }
             val c = Cobrador(s, this, { null }, {}, ids, alCobrarse = piso::cobrado, ticketEnDisco = { listas.guardarYa(Modo.VENTA) })
             assertTrue(piso.alLeer(cuaderno.clave, Simbologia.EAN_13, ++hora))
+            listas.guardarYa(Modo.VENTA)
+            val listaAntesDelCobro = listaEnDisco.readText()
             piso.abrir(Hoja.Cobrar)
             c.abrir(listas.venta.value, catalogo, piso.impresiones.value)
             esperar("la cotización") { c.estado.value.cotizacion != null }
             c.cobrar()
             esperar("el cobro") { c.estado.value.cobrada != null && ids.porPreguntar().isEmpty() }
             val id = s.cobros.single().id
-            fun conSuSalida(texto: String?) = texto != null && JsonDelPos.decodeFromString(IdsGuardados.serializer(), texto).sinRespuesta.any { it.id == id }
+            fun guardados(texto: String?) = texto?.let { JsonDelPos.decodeFromString(IdsGuardados.serializer(), it) }
+            fun conSuSalida(texto: String?) = guardados(texto)?.sinRespuesta?.any { it.id == id } == true
             val (lista, idsAntes, _) = momentos.single { (_, antes, despues) -> conSuSalida(antes) && !conSuSalida(despues) }
             assertFalse("Al cerrar el Id, el ticket ya estaba en el disco sin el cuaderno", lista.orEmpty().contains(cuaderno.clave))
 
-            // La app se cerró en ese momento: se abre otra vez con lo que quedó en el disco.
-            val otra = java.io.File(carpeta, "otra").apply { mkdirs() }
-            lista?.let { java.io.File(otra, "venta.csv").writeText(it) }
-            var idsOtra = idsAntes
-            val listas2 = ListasCompartidas.enCarpeta(otra)
-            esperar("leer las listas otra vez") { listas2.cargadas }
-            val piso2 = Piso(listas2.venta, listas2.conteo, Almacen(), ModoApp.VENTA) { hora }.also { it.cargarCatalogo(catalogo) }
-            val ids2 = IdsDeTicket(leer = { idsOtra }, guardar = { idsOtra = it }, reloj = { ahora }) { "id-${++dados}" }
-            piso2.alVaciarse = ids2::vaciado
-            assertTrue("Lo cobrado sigue en duda", ids2.porPreguntar().containsKey(id))
-            val c2 = Cobrador(s, this, { null }, {}, ids2, alCobrarse = piso2::cobrado, ticketEnDisco = { listas2.guardarYa(Modo.VENTA) })
+            /** La app se abre otra vez con [lista] e [idsTexto] en el disco: su lista, sus Ids, la pantalla y el cobro. */
+            fun reabrir(nombre: String, lista: String?, idsTexto: String?): Reabierta {
+                val dir = java.io.File(carpeta, nombre).apply { mkdirs() }
+                lista?.let { java.io.File(dir, "venta.csv").writeText(it) }
+                var texto = idsTexto
+                val l = ListasCompartidas.enCarpeta(dir).also { abiertas += it }
+                esperar("leer las listas en $nombre") { l.cargadas }
+                val pantalla = Piso(l.venta, l.conteo, Almacen(), ModoApp.VENTA) { hora }.also { it.cargarCatalogo(catalogo) }
+                val i = IdsDeTicket(leer = { texto }, guardar = { texto = it }, reloj = { ahora }) { "id-${++dados}" }
+                pantalla.alVaciarse = i::vaciado
+                assertTrue("Lo cobrado sigue en duda", i.porPreguntar().containsKey(id))
+                return Reabierta(l, pantalla, i, Cobrador(s, this, { null }, {}, i, alCobrarse = pantalla::cobrado, ticketEnDisco = { l.guardarYa(Modo.VENTA) }))
+            }
+
+            // Se cerró justo cuando el ticket, ya vacío, soltó su Id (antes de escribirse la lista): el disco tiene los Ids sin
+            // ticket y, a lo más, la lista de antes del cobro, con el cuaderno. Al abrir «Cobrar», ese renglón tal cual
+            // regresa al Id que quedó en duda: «Ya estaba cobrado», sin otra venta.
+            val (_, _, sinTicket) = momentos.single { (_, antes, despues) -> guardados(antes)?.ticket == id && guardados(despues)?.ticket == null }
+            assertTrue("Todavía en duda", conSuSalida(sinTicket))
+            val (listas3, piso3, ids3, c3) = reabrir("sin-ticket", listaAntesDelCobro, sinTicket)
+            assertEquals(listOf(cuaderno.clave), listas3.venta.value.renglones.map { it.codigo })
+            piso3.abrir(Hoja.Cobrar)
+            c3.abrir(listas3.venta.value, catalogo, piso3.impresiones.value)
+            esperar("la pregunta") { c3.estado.value.cobrada != null && ids3.porPreguntar().isEmpty() }
+            assertTrue("Ya estaba cobrado", c3.estado.value.cobrada!!.yaCobrada)
+            assertEquals(Hoja.Cobrado, piso3.hoja.value)
+            assertEquals("Sin otra venta", 1, s.ventas.size)
+            assertTrue(listas3.venta.value.renglones.isEmpty())
+
+            // Se cerró al cerrar el Id: se abre otra vez con lo que quedó en el disco.
+            val (listas2, piso2, ids2, c2) = reabrir("otra", lista, idsAntes)
             assertTrue(piso2.alLeer(lapiz.clave, Simbologia.EAN_13, ++hora))
             piso2.abrir(Hoja.Cobrar)
             c2.abrir(listas2.venta.value, catalogo, piso2.impresiones.value)
             esperar("la cotización otra vez") { c2.estado.value.cotizacion != null }
             assertEquals("El ticket anterior sí se cobró: folio 1 · \$46.00.", c2.estado.value.nota)
             c2.cobrar()
-            esperar("el segundo cobro") { c2.estado.value.cobrada != null }
+            // El cobro termina al cerrar su Id, después de escribir el ticket: no basta con que la hoja ya diga «cobrada».
+            esperar("el segundo cobro") { c2.estado.value.cobrada != null && ids2.porPreguntar().isEmpty() }
             assertEquals("El cuaderno se cobró una sola vez", 1, s.ventas.values.count { v -> v.renglones.any { it.codigo == cuaderno.clave } })
             assertEquals(listOf(listOf(cuaderno.clave), listOf(lapiz.clave)), s.ventas.values.map { v -> v.renglones.map { it.codigo } })
         } finally {
+            // El hilo del disco va en orden: pasar por él una vez más deja terminada cualquier escritura de antes. Si no, una
+            // que siguiera a medias chocaría con el borrado de la carpeta.
+            withContext(NonCancellable) { abiertas.forEach { it.guardarYa(Modo.VENTA) } }
             carpeta.deleteRecursively()
         }
     }
+
+    /** Lo que se vuelve a abrir del disco en la prueba de arriba. */
+    private data class Reabierta(val listas: ListasCompartidas, val piso: Piso, val ids: IdsDeTicket, val cobro: Cobrador)
 
     // ---- Revisión del PR: otra sucursal ----
 
