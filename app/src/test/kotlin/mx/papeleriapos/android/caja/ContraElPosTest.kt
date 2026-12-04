@@ -9,6 +9,11 @@ import mx.papeleriapos.android.principal.Cobrador
 import mx.papeleriapos.android.lista.ListaLecturas
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import mx.papeleriapos.android.copia.Copia
 import mx.papeleriapos.android.copia.ProductosDeLaCopia
 import mx.papeleriapos.escaner.nucleo.Simbologia
@@ -236,6 +241,71 @@ class ContraElPosTest {
         // Preguntar no cobró otra: el cobro repetido sigue contestando la misma.
         assertEquals(venta.folio, cliente.cobrar(direccion, alta.llave, celular,
             SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, Efectivo.aCobrar(total))), caja = conTurno[0].id, totalVisto = total)).folio)
+    }
+
+    /**
+     * Una venta del celular que después cancelan en la caja (revisión de A5-01): la pregunta y el cobro repetido la
+     * contestan con `cancelada`. Cancelar lo hace la caja con su propia llave, así que corre solo con `POS_CAJA_ID` y
+     * `POS_CAJA_LLAVE` de una caja con turno abierto en la base de prueba. Un POS que todavía no manda el campo la contesta
+     * como cobrada: se revisa eso y la prueba se salta.
+     */
+    @Test
+    fun `una venta cobrada y despues cancelada en la caja se entiende tal cual`() = runBlocking {
+        assumeTrue("Sin POS_URL no corre", url != null)
+        val cajaId = System.getenv("POS_CAJA_ID")
+        val llaveCaja = System.getenv("POS_CAJA_LLAVE")
+        assumeTrue("Cancelar lo hace la caja: sin POS_CAJA_ID y POS_CAJA_LLAVE no corre", cajaId != null && llaveCaja != null)
+        val direccion = RedLocal.direccionDe(url!!)!!
+        val cliente = ClienteCaja()
+        val sucursal = cliente.opcionesDeAlta(direccion, usuario, pin)[0]
+        val alta = cliente.darDeAlta(direccion, SolicitudAltaCaja(usuario, pin, sucursal.id, null, "Celular de prueba", Conexion.seriePropuesta(sucursal.cajas), "Prueba JVM"))
+        val celular = alta.caja.id
+        val caja = cliente.paraMandar(direccion, alta.llave, celular).firstOrNull { it.id.equals(cajaId, ignoreCase = true) }
+        assumeTrue("Esa caja necesita su turno abierto", caja?.turnoAbierto == true)
+        val productos = ProductosDeLaCopia.armar(Copia.dePaquete(cliente.paquete(direccion, alta.llave, celular), System.currentTimeMillis()))
+        val producto = productos.productos.first { it.cobro != null && it.base == null && it.precio in 100..50_000 && it.promocion == null }
+        val ticket = ListaLecturas().agregarDelCatalogo(producto.clave, 1L, cantidad = 2)
+        val total = totalDe(ticket, productos)
+        val id = UUID.randomUUID().toString()
+        val solicitud = SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, Efectivo.aCobrar(total))), caja = caja!!.id, totalVisto = total, imprimir = false)
+        val venta = cliente.cobrar(direccion, alta.llave, celular, solicitud)
+        assertFalse(venta.cancelada)
+        try {
+            assertFalse("Recién cobrada no está cancelada", cliente.estadoDelCobro(direccion, alta.llave, celular, id).venta!!.cancelada)
+        } catch (e: ErrorDelPos) {
+            assumeTrue("Este POS no tiene la ruta para preguntar: ${e.http}", false)
+        }
+
+        // La caja la cancela, con su llave y el usuario de su sesión.
+        val sesion = comoLaCaja("api/sesion", llaveCaja!!, """{"usuario":"$usuario","pin":"$pin"}""")
+        val usuarioId = JsonDelPos.parseToJsonElement(sesion).jsonObject.getValue("usuarioId").jsonPrimitive.content
+        comoLaCaja("api/ventas/${venta.id}/cancelacion", llaveCaja, """{"usuarioId":"$usuarioId","cajaId":"$cajaId","motivo":"Prueba"}""")
+
+        val despues = cliente.estadoDelCobro(direccion, alta.llave, celular, id)
+        val otraVez = cliente.cobrar(direccion, alta.llave, celular, solicitud)
+        println("Cancelada en la caja: cobrado ${despues.cobrado}, cancelada ${despues.venta?.cancelada}; cobrar otra vez: yaCobrada ${otraVez.yaCobrada}, cancelada ${otraVez.cancelada}")
+        assertEquals(true, despues.cobrado)
+        assertTrue(despues.venta!!.yaCobrada)
+        assertEquals(venta.folio, despues.venta!!.folio)
+        // Cobrar otra vez con el mismo Id contesta la misma venta, sin cobrar otra.
+        assertTrue(otraVez.yaCobrada)
+        assertEquals(venta.folio, otraVez.folio)
+        assumeTrue("Este POS todavía no dice si se canceló: la venta sale como cobrada y no se cobra otra vez", despues.venta!!.cancelada || otraVez.cancelada)
+        assertTrue(despues.venta!!.cancelada)
+        assertTrue(otraVez.cancelada)
+    }
+
+    /** Una llamada como la hace la caja, con su llave: lo que el celular no hace (abrir sesión, cancelar). */
+    private fun comoLaCaja(ruta: String, llave: String, cuerpo: String): String {
+        val pedido = Request.Builder().url(url!!.trimEnd('/') + "/" + ruta)
+            .header(ClienteCaja.ENCABEZADO_LLAVE, llave)
+            .post(cuerpo.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return ClienteCaja.clienteBase().newCall(pedido).execute().use { r ->
+            val texto = r.body?.string().orEmpty()
+            assertTrue("La caja, en $ruta: ${r.code} $texto", r.isSuccessful)
+            texto
+        }
     }
 
     /** La foto del producto (docs/celular-como-caja.md del POS, paso 12), contra el servicio de verdad: con la llave del celular. */
