@@ -3,6 +3,8 @@ package mx.papeleriapos.android.principal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -114,6 +116,13 @@ data class Contenido(val piezas: List<Pieza> = emptyList(), val delModulo: List<
         deControlPrint.toSet(),
     )
 
+    /** Todo lo que lleva este o [otro] (el mismo renglón, con la mayor cantidad): lo que pudo haber salido. */
+    fun junto(otro: Contenido): Contenido = Contenido(
+        (piezas + otro.piezas).groupBy { it.renglon to it.codigo }.map { (_, ps) -> ps.maxBy { it.cantidad } },
+        (delModulo + otro.delModulo).distinctBy { it.lowercase() },
+        (deControlPrint + otro.deControlPrint).distinct(),
+    )
+
     /** Lo que está en los dos (el mismo renglón, con la menor cantidad): lo que de seguro salió, sea cual sea de los dos. */
     fun comun(otro: Contenido): Contenido {
         val suyas = otro.piezas.associateBy { it.renglon to it.codigo }
@@ -155,28 +164,43 @@ data class Salida(
      * se sabe qué quitar del ticket; y un ticket que regresa con «Deshacer» sigue con su Id.
      */
     val negada: Boolean = false,
+    /**
+     * Cuándo salió (milisegundos desde 1970). Pasado [IdsDeTicket.PLAZO_MS] ya no se pregunta ni se avisa por ella y se
+     * suelta; antes de [IdsDeTicket.ESPERA_PARA_NEGAR_MS], un «no» del servicio todavía no cuenta. 0: sin hora (se suelta).
+     */
+    val hora: Long = 0,
 )
 
 /** Lo que se guarda en el disco: el Id del ticket de ahora y lo que salió sin respuesta. */
 @Serializable
-data class IdsGuardados(val ticket: String? = null, val sinRespuesta: List<Salida> = emptyList(), val siguiente: Long = 1)
+data class IdsGuardados(
+    val ticket: String? = null,
+    val sinRespuesta: List<Salida> = emptyList(),
+    val siguiente: Long = 1,
+    /** La caja de este celular en la sucursal donde [ticket] tomó su Id: en otra sucursal, el mismo Id sería otra venta. */
+    val cajaDelTicket: String? = null,
+)
 
 /**
  * El Id del ticket (auditoría 2, A5-01): uno por ticket, guardado en el disco con él. No depende del orden ni de lo que
  * lleva: el mismo ticket mandado o cobrado otra vez lleva el mismo (si la respuesta se perdió, el servicio no lo cobra dos
  * veces; y uno que se mandó y luego se cobra en el celular es la misma venta). Cambia solo cuando el ticket se cobra (o se
- * lo queda una caja) o se vacía. Lo comparten [Mandador] y [Cobrador].
+ * lo queda una caja) o se vacía. Lo comparten [Mandador] y [Cobrador]. Es de una sucursal: en otra, el ticket toma otro.
  *
  * También guarda lo que salió con cada Id y no contestó ([Salida]): antes de usar otro Id, [Cobrador] pregunta al servicio
- * por esos; y cuando uno resulta cobrado, con esto se sabe qué quitar del ticket.
+ * por esos; y cuando uno resulta cobrado, con esto se sabe qué quitar del ticket. Solo se pregunta (y se cierra o se
+ * niega) lo que salió en la sucursal en uso, y nada pasado [PLAZO_MS].
  *
  * @param leer y [guardar]: el texto en el disco (null: nada).
  * @param caja la caja de este celular en la sucursal en uso.
+ * @param alFallar lo que no se pudo leer del disco (se empieza de cero), para el registro.
  */
 class IdsDeTicket(
     private val leer: () -> String? = { null },
     private val guardar: (String?) -> Unit = {},
     private val caja: () -> String? = { null },
+    private val reloj: () -> Long = System::currentTimeMillis,
+    private val alFallar: (String) -> Unit = {},
     private val nuevoId: () -> String = { UUID.randomUUID().toString() },
 ) {
     private var guardados: IdsGuardados? = null
@@ -184,6 +208,7 @@ class IdsDeTicket(
     private fun actuales(): IdsGuardados = guardados ?: try {
         leer()?.let { JsonDelPos.decodeFromString(IdsGuardados.serializer(), it) } ?: IdsGuardados()
     } catch (e: Exception) {
+        alFallar("No se pudo leer el Id del ticket y lo que salió sin respuesta; se empieza de cero: ${e.message}")
         IdsGuardados()
     }.also { guardados = it }
 
@@ -195,33 +220,46 @@ class IdsDeTicket(
         guardar(JsonDelPos.encodeToString(IdsGuardados.serializer(), ahora))
     }
 
-    /** La caja de ahora, si [s] salió en otra sucursal: ahí no se puede preguntar por ella. */
-    private fun deAqui(s: Salida): Boolean = s.caja == null || caja()?.let { s.caja.equals(it, ignoreCase = true) } ?: true
+    /** Lo que salió hace más de [PLAZO_MS] (o sin hora) se suelta: ya no se pregunta ni se avisa por ello. */
+    private fun soltarViejas() {
+        val ahora = reloj()
+        cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.filter { it.hora > 0 && ahora - it.hora < PLAZO_MS }) }
+    }
+
+    /** Si [s] salió en la sucursal en uso: solo ahí se puede preguntar por ella, cerrarla o negarla. */
+    private fun deAqui(s: Salida): Boolean = deAqui(s.caja)
+
+    private fun deAqui(cajaDeAlla: String?): Boolean = cajaDeAlla == null || caja()?.let { cajaDeAlla.equals(it, ignoreCase = true) } ?: true
+
+    /** El Id del ticket, si lo tomó en esta sucursal; en otra, todavía no tiene. */
+    private fun IdsGuardados.ticketDeAqui(): String? = ticket?.takeIf { deAqui(cajaDelTicket) }
 
     /**
-     * El Id del ticket que lleva [contenido]. Si todavía no tiene (es nuevo, o se vació), uno nuevo; pero si trae un renglón
-     * tal cual de algo que salió sin respuesta en esta sucursal (el ticket regresó con «Deshacer»), es ese ticket: su Id. Un
-     * ticket escaneado otra vez, aunque lleve lo mismo, es otro (puede ser otro cliente): antes de cobrarlo, [Cobrador]
-     * pregunta por el anterior y lo dice.
+     * El Id del ticket que lleva [contenido]. Si todavía no tiene en esta sucursal (es nuevo, se vació, o lo tomó en otra),
+     * uno nuevo; pero si trae un renglón tal cual de algo que salió sin respuesta en esta sucursal (el ticket regresó con
+     * «Deshacer», o se volvió a esta sucursal), es ese ticket: su Id. Un ticket escaneado otra vez, aunque lleve lo mismo,
+     * es otro (puede ser otro cliente): antes de cobrarlo, [Cobrador] pregunta por el anterior y lo dice.
      */
     @Synchronized
     fun delTicket(contenido: Contenido): String {
-        actuales().ticket?.let { return it }
+        soltarViejas()
+        actuales().ticketDeAqui()?.let { return it }
         val renglones = contenido.piezas.map(Pieza::comoRenglon)
         val id = actuales().sinRespuesta.lastOrNull { s -> deAqui(s) && s.contenido.piezas.any { p -> renglones.any(p::esIgualA) } }?.id ?: nuevoId()
-        cambiar { it.copy(ticket = id) }
+        cambiar { it.copy(ticket = id, cajaDelTicket = caja()) }
         return id
     }
 
-    /** El Id del ticket de ahora; null si todavía no tiene. */
+    /** El Id del ticket de ahora en esta sucursal; null si todavía no tiene. */
     @Synchronized
-    fun ticket(): String? = actuales().ticket
+    fun ticket(): String? = actuales().ticketDeAqui()
 
     /** [contenido] sale con [id] (a cobrar o a mandar): se anota antes de mandarlo, porque puede no contestar. */
     @Synchronized
     fun salio(id: String, cobro: Boolean, contenido: Contenido, totalCentavos: Long? = null): Salida {
+        soltarViejas()
         val n = actuales().siguiente
-        val s = Salida(id, n, cobro, contenido, totalCentavos, caja())
+        val s = Salida(id, n, cobro, contenido, totalCentavos, caja(), hora = reloj())
         cambiar { g ->
             // De las negadas se guardan las últimas: las de antes ya no van a llegar.
             val negadas = g.sinRespuesta.filter { it.negada }.takeLast(NEGADAS_GUARDADAS).map { it.n }.toSet()
@@ -235,49 +273,94 @@ class IdsDeTicket(
     fun contesto(salida: Salida) = cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.filterNot { it.n == salida.n }) }
 
     /**
-     * Ese Id ya no es del celular: es una venta, o lo guardó una caja en su espera. Lo que salió con él deja de estar en duda
-     * (se devuelve, para saber qué se cobró) y, si era el del ticket, el siguiente es otro.
+     * Lo que salió con [id] en esta sucursal (también lo negado), sin cambiar nada: para saber qué se cobró antes de
+     * [cerrar] (que va después de que el ticket sin lo cobrado ya esté en el disco).
+     */
+    @Synchronized
+    fun salidasDe(id: String): List<Salida> = actuales().sinRespuesta.filter { it.id == id && deAqui(it) }
+
+    /**
+     * Ese Id ya no es del celular: es una venta, o lo guardó una caja en su espera. Lo que salió con él en esta sucursal deja
+     * de estar en duda (se devuelve, para saber qué se cobró) y, si era el del ticket, el siguiente es otro. Va después de
+     * que el ticket sin lo cobrado quedó en el disco: si la app se cierra en medio, al abrir «Cobrar» se pregunta otra vez.
      */
     @Synchronized
     fun cerrar(id: String): List<Salida> {
-        val suyas = actuales().sinRespuesta.filter { it.id == id }
-        cambiar { g -> g.copy(ticket = g.ticket.takeUnless { it == id }, sinRespuesta = g.sinRespuesta.filterNot { it.id == id }) }
+        val suyas = salidasDe(id)
+        cambiar { g ->
+            g.copy(
+                ticket = g.ticket.takeUnless { it == id }, cajaDelTicket = g.cajaDelTicket.takeUnless { g.ticket == id },
+                sinRespuesta = g.sinRespuesta.filterNot { it.id == id && deAqui(it) },
+            )
+        }
         return suyas
     }
 
     /**
-     * El servicio dijo que con ese Id no hay ninguna venta: lo que salió con él ya no está en duda (se devuelve lo que lo
-     * estaba). El ticket sigue con su Id, y lo que salió se guarda como [Salida.negada]: si esa llamada seguía en camino y se
-     * cobra después, el siguiente cobro con el mismo Id contesta esa venta y no cobra otra.
+     * Si un «no» del servicio sobre [id] ya cuenta: lo que salió con él tiene por lo menos [ESPERA_PARA_NEGAR_MS]. Antes, ese
+     * cobro todavía puede ir en camino: se sigue en duda y se pregunta otra vez al abrir «Cobrar».
+     */
+    @Synchronized
+    fun puedeNegar(id: String): Boolean {
+        val ahora = reloj()
+        return actuales().sinRespuesta.filter { it.id == id && deAqui(it) && !it.negada }.all { ahora - it.hora >= ESPERA_PARA_NEGAR_MS }
+    }
+
+    /**
+     * El servicio dijo que con ese Id no hay ninguna venta: lo que salió con él en esta sucursal ya no está en duda (se
+     * devuelve lo que lo estaba). El ticket sigue con su Id, y lo que salió se guarda como [Salida.negada]: si esa llamada
+     * seguía en camino y se cobra después, el siguiente cobro con el mismo Id contesta esa venta y no cobra otra.
      */
     @Synchronized
     fun noSeCobro(id: String): List<Salida> {
-        val suyas = actuales().sinRespuesta.filter { it.id == id && !it.negada }
-        cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.map { if (it.id == id) it.copy(negada = true) else it }) }
+        val suyas = actuales().sinRespuesta.filter { it.id == id && deAqui(it) && !it.negada }
+        cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.map { if (it.id == id && deAqui(it)) it.copy(negada = true) else it }) }
         return suyas
     }
 
     /** El ticket se vació: el siguiente es otro. Lo que salió sin respuesta se queda, para preguntar por ello. */
     @Synchronized
-    fun vaciado() = cambiar { it.copy(ticket = null) }
+    fun vaciado() = cambiar { it.copy(ticket = null, cajaDelTicket = null) }
 
     /** Lo que salió sin respuesta en esta sucursal, por Id (por cada uno hay que preguntar), el más viejo primero. */
     @Synchronized
-    fun porPreguntar(): Map<String, List<Salida>> = actuales().sinRespuesta.filter { deAqui(it) && !it.negada }.groupBy { it.id }
+    fun porPreguntar(): Map<String, List<Salida>> {
+        soltarViejas()
+        return actuales().sinRespuesta.filter { deAqui(it) && !it.negada }.groupBy { it.id }
+    }
 
     /**
-     * El ticket de ahora salió y no se sabe si llegó. Mientras, no se ofrece cambiar de sucursal: en la otra, el mismo Id
-     * es otra venta y se cobraría dos veces.
+     * Un cobro de este ticket (un renglón tal cual de [contenido]) que salió en otra sucursal y no se sabe si se cobró: aquí
+     * no se puede preguntar por él. Se dice antes de cobrarlo aquí.
+     */
+    @Synchronized
+    fun enDudaEnOtraSucursal(contenido: Contenido): Boolean {
+        soltarViejas()
+        val renglones = contenido.piezas.map(Pieza::comoRenglon)
+        return actuales().sinRespuesta.any { s -> s.cobro && !s.negada && !deAqui(s) && s.contenido.piezas.any { p -> renglones.any(p::esIgualA) } }
+    }
+
+    /**
+     * El ticket de ahora salió en esta sucursal y no se sabe si llegó. Mientras, no se ofrece cambiar de sucursal: allá el
+     * ticket tomaría otro Id y se podría cobrar dos veces.
      */
     @Synchronized
     fun enDuda(): Boolean {
+        soltarViejas()
         val g = actuales()
-        return g.ticket != null && g.sinRespuesta.any { it.id == g.ticket && !it.negada }
+        val ticket = g.ticketDeAqui() ?: return false
+        return g.sinRespuesta.any { it.id == ticket && deAqui(it) && !it.negada }
     }
 
     companion object {
         /** Cuántas salidas negadas ([Salida.negada]) se guardan: las más nuevas. */
         const val NEGADAS_GUARDADAS = 20
+
+        /** Pasado esto, lo que salió sin respuesta se suelta: ya no se pregunta ni se avisa (un día). */
+        const val PLAZO_MS = 24 * 60 * 60 * 1000L
+
+        /** Un «no» del servicio cuenta solo si lo que salió tiene por lo menos esto: antes puede seguir en camino. */
+        const val ESPERA_PARA_NEGAR_MS = 2 * 60 * 1000L
     }
 }
 
@@ -297,6 +380,11 @@ data class LoCobrado(
      * cual (regresó con «Deshacer»), no otro que tomó su número.
      */
     val soloIdenticos: Boolean = false,
+    /**
+     * Todo lo que pudo entrar en esa venta (lo de cada salida que pudo ser la cobrada). Si algo de esto ya no está tal cual
+     * en el ticket (se quitó y se volvió a escanear), no se sabe qué de lo que queda ya entró: «Cobrado» pide revisarlo.
+     */
+    val pudoEntrar: Contenido = contenido,
 ) {
     companion object {
         fun de(venta: VentaCobradaDto, salidas: List<Salida>, ensenar: Boolean = true): LoCobrado {
@@ -307,6 +395,7 @@ data class LoCobrado(
             return LoCobrado(
                 venta, candidatas.map { it.contenido }.reduce { a, b -> a.comun(b) },
                 exacto = candidatas.all { it.contenido.mismoQue(primera) }, ensenar = ensenar, soloIdenticos = !ensenar,
+                pudoEntrar = candidatas.map { it.contenido }.reduce { a, b -> a.junto(b) },
             )
         }
     }
@@ -347,6 +436,11 @@ class Mandador(
     private val guardarUltima: (String) -> Unit,
     /** El Id de cada ticket, el mismo que usa el cobro: mandarlo y luego cobrarlo no lo duplica. */
     private val ids: IdsDeTicket = IdsDeTicket(),
+    /**
+     * Espera a que el ticket, sin lo que ya tiene la caja, esté en el disco. Hasta entonces el Id no se cierra: si la app se
+     * cierra en medio, el ticket sigue con su Id y lo mandado, en duda.
+     */
+    private val ticketEnDisco: suspend () -> Unit = {},
 ) {
     private val _estado = MutableStateFlow(EstadoMandar())
     val estado: StateFlow<EstadoMandar> = _estado.asStateFlow()
@@ -405,12 +499,17 @@ class Mandador(
                     // Ya lo tiene la caja: el siguiente ticket es otro. Si antes salió con otro contenido y no contestó, la caja
                     // puede tener esa versión (el servicio contesta la que guardó primero con ese Id): sale del ticket solo lo
                     // que está en las dos, y lo demás se queda para revisarlo.
-                    val antes = ids.cerrar(id).filter { !it.cobro && it.n != salida.n && !it.contenido.mismoQue(contenido) }
+                    val antes = ids.salidasDe(id).filter { !it.cobro && it.n != salida.n && !it.contenido.mismoQue(contenido) }
                     _estado.update { it.copy(mandando = false) }
                     if (antes.isEmpty()) {
                         alMandar(textoEnviado(r), contenido)
                     } else {
                         alMandar("${textoEnviado(r)} · revisa con la caja: puede tenerlo como estaba antes", antes.fold(contenido) { a, s -> a.comun(s.contenido) })
+                    }
+                    // Primero el ticket sin lo mandado en el disco, y después se cierra el Id (sin cortarse a la mitad).
+                    withContext(NonCancellable) {
+                        ticketEnDisco()
+                        ids.cerrar(id)
                     }
                 } else {
                     _estado.update {

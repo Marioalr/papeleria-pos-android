@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mx.papeleriapos.android.archivo.escribirAtomico
 import mx.papeleriapos.escaner.nucleo.Modo
 import java.io.File
@@ -36,6 +37,18 @@ class ListasCompartidas internal constructor(private val almacen: AlmacenListas?
 
     fun de(modo: Modo): MutableStateFlow<ListaLecturas> = if (modo == Modo.VENTA) venta else conteo
 
+    /**
+     * Escribe ya en el disco la lista de [modo] como está, y espera a que quede. Lo usa el cobro (auditoría 2, A5-01): el Id
+     * del ticket se cierra solo después de que el ticket sin lo cobrado está en el disco. Va en el mismo hilo que las demás
+     * escrituras, así que ninguna de antes queda encima. Sin disco (las pruebas), nada.
+     */
+    suspend fun guardarYa(modo: Modo) {
+        val a = almacen ?: return
+        withContext(disco) {
+            if (cargadas) a.guardar(modo, de(modo).value)
+        }
+    }
+
     private fun empezar() {
         val a = almacen ?: return
         alcance.launch {
@@ -59,8 +72,10 @@ class ListasCompartidas internal constructor(private val almacen: AlmacenListas?
     }
 
     companion object {
+        /** Un solo hilo para leer y escribir las listas: las escrituras van en orden. */
         @OptIn(ExperimentalCoroutinesApi::class)
-        private val alcance = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+        private val disco = Dispatchers.IO.limitedParallelism(1)
+        private val alcance = CoroutineScope(SupervisorJob() + disco)
 
         @Volatile private var proceso: ListasCompartidas? = null
 
@@ -74,6 +89,9 @@ class ListasCompartidas internal constructor(private val almacen: AlmacenListas?
                     it.empezar()
                 }
         }
+
+        /** Unas guardadas en [carpeta], como las de la app: para las pruebas que leen otra vez del disco. */
+        internal fun enCarpeta(carpeta: File): ListasCompartidas = ListasCompartidas(AlmacenListas { carpeta }).also { it.empezar() }
     }
 }
 

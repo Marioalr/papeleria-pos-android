@@ -375,7 +375,8 @@ data class CobroHechoDto(
 data class VentaCobradaDto(
     val id: String = "",
     val folio: String = "",
-    val folioEleventa: String? = null,
+    /** En el piloto, el folio que dio eleventa: un número, como lo manda el POS (`int?`). La app no lo enseña. */
+    val folioEleventa: Int? = null,
     val cajaId: String = "",
     val caja: String = "",
     val cajero: String = "",

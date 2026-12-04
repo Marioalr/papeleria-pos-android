@@ -248,6 +248,18 @@ class ListaLecturas private constructor(
     }
 
     /**
+     * Si todo [salieron] sigue en la lista: cada renglón por su número y su código (con [soloIdenticos], también su hora),
+     * con por lo menos esa cantidad. Si no, [sinLoQueSalio] no encuentra algo (se quitó y quizá se volvió a escanear como
+     * otro renglón) y no se sabe qué de lo que queda ya salió.
+     */
+    fun tieneTodo(salieron: Collection<Renglon>, soloIdenticos: Boolean = false): Boolean =
+        salieron.groupBy { it.id to it.codigo }.all { (clave, suyos) ->
+            renglones.any { r ->
+                (r.id to r.codigo) == clave && (!soloIdenticos || suyos.all { it.hora == r.hora }) && r.cantidad >= suyos.sumOf { it.cantidad }
+            }
+        }
+
+    /**
      * Sin lo que ya recibió la caja de un conteo (auditoría 2, A5-03): sale cada renglón de [mandados] que sigue igual (su
      * [Renglon.id], su código y su cantidad); uno que se volvió a contar mientras se mandaba se queda completo, porque su
      * cantidad es lo que hay en total. Lo contado después también se queda. Sin un paso para deshacer.

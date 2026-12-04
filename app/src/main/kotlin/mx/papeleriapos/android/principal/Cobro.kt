@@ -3,6 +3,8 @@ package mx.papeleriapos.android.principal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -167,9 +169,15 @@ class Cobrador(
     private val ajustarImpresiones: (ImpresionesDelTicket) -> Unit = {},
     /**
      * Un cobro quedó (este, o uno de antes que no había contestado): la pantalla quita del ticket lo que se cobró (lo
-     * escaneado después se queda) y, con [LoCobrado.ensenar], enseña «Cobrado».
+     * escaneado después se queda) y, con [LoCobrado.ensenar], enseña «Cobrado». Devuelve si todo lo cobrado seguía en el
+     * ticket; si no (se quitó algo y se volvió a escanear), «Cobrado» pide revisar el ticket con el cliente.
      */
-    private val alCobrarse: (LoCobrado) -> Unit = {},
+    private val alCobrarse: (LoCobrado) -> Boolean = { true },
+    /**
+     * Espera a que el ticket, sin lo cobrado, esté en el disco. Hasta entonces el Id no se cierra: si la app se cierra en
+     * medio, el ticket sigue con su Id en duda y al abrir «Cobrar» se pregunta por él (no se cobra otra vez).
+     */
+    private val ticketEnDisco: suspend () -> Unit = {},
 ) {
     private val _estado = MutableStateFlow(EstadoCobro(imprimir = imprimirDeFabrica()))
     val estado: StateFlow<EstadoCobro> = _estado.asStateFlow()
@@ -180,9 +188,16 @@ class Cobrador(
     private var ticket: ListaLecturas = ListaLecturas()
     private val contenido: Contenido get() = Contenido.de(ticket, impresiones)
 
+    /**
+     * El Id que tenía el ticket al abrir la hoja. Volver a cotizar (después de un cobro que no pasó, quizá con la hoja ya
+     * cerrada) usa este: con la copia de [ticket] no se le da Id a un ticket que ya no está en pantalla.
+     */
+    private var idDeLaHoja: String? = null
+
     /** Lo que se cotiza: con el Id del ticket, F2 enseña sus impresiones «en el ticket de» este celular. */
-    private fun cotizacion(): SolicitudCotizar =
-        SolicitudCotizar(renglones, id = ids.delTicket(contenido), impresiones = impresiones.delModulo, impresionesControlPrint = impresiones.controlPrint)
+    private fun cotizacion(): SolicitudCotizar = SolicitudCotizar(
+        renglones, id = idDeLaHoja ?: ids.delTicket(contenido), impresiones = impresiones.delModulo, impresionesControlPrint = impresiones.controlPrint,
+    )
 
     /**
      * Al abrir la hoja (y con «Volver a intentar»): primero, lo que salió antes sin respuesta; luego en qué caja puede entrar
@@ -194,8 +209,9 @@ class Cobrador(
         renglones = renglonesParaMandar(ticket, catalogo)
         this.ticket = ticket
         this.impresiones = impresiones
-        // Su Id, antes de preguntar por lo de antes: un ticket vaciado y vuelto a escanear igual es el que quedó en duda.
-        ids.delTicket(contenido)
+        // Su Id, antes de preguntar por lo de antes: el que ya tenía o, si regresó con «Deshacer» (sus renglones tal cual),
+        // el de lo que quedó en duda. Uno escaneado otra vez es otro ticket: se pregunta por el anterior y se dice.
+        idDeLaHoja = ids.delTicket(contenido)
         val antes = _estado.value
         _estado.value = EstadoCobro(
             totalLocal = totalDe(ticket, catalogo) + impresiones.totalCentavos,
@@ -250,6 +266,8 @@ class Cobrador(
     private suspend fun preguntarPorLoDeAntes(): Boolean {
         val delTicket = ids.ticket()
         val notas = ArrayList<String>()
+        // Este ticket salió a cobrar en otra sucursal y no se sabe si se cobró: aquí no se puede preguntar por él.
+        if (ids.enDudaEnOtraSucursal(contenido)) notas += EN_DUDA_EN_OTRA_SUCURSAL
         for ((id, salidas) in ids.porPreguntar()) {
             val r = try {
                 canal.estadoDelCobro(id)
@@ -261,18 +279,28 @@ class Cobrador(
                 r?.cobrado == true && venta != null -> {
                     // Ya es una venta: ese Id no se vuelve a cobrar, aunque la hayan cancelado en la caja (eso se dice).
                     val esteTicket = id == delTicket
-                    val cobrado = LoCobrado.de(venta, ids.cerrar(id), ensenar = esteTicket)
-                    if (!venta.cancelada) anotar(venta)
+                    val suyas = ids.salidasDe(id)
+                    val cobrado = LoCobrado.de(venta, suyas, ensenar = esteTicket)
+                    val todoEstaba = alCobrarse(cobrado)
+                    // A «Lo que cobré» solo lo que cobró el celular: una mandada a una caja y cobrada allá, no.
+                    if (!venta.cancelada && suyas.any { it.cobro }) anotar(venta)
                     if (esteTicket) {
-                        _estado.update { it.copy(cobrada = venta, impresion = venta.impresion, errorDeImpresion = null, cobradoExacto = cobrado.exacto) }
-                        alCobrarse(cobrado)
-                        return true
+                        _estado.update {
+                            it.copy(cobrada = venta, impresion = venta.impresion, errorDeImpresion = null, cobradoExacto = cobrado.exacto && todoEstaba)
+                        }
                     }
-                    alCobrarse(cobrado)
+                    // Primero el ticket sin lo cobrado en el disco, y después se cierra el Id (sin cortarse a la mitad si la hoja
+                    // se vuelve a abrir).
+                    withContext(NonCancellable) {
+                        ticketEnDisco()
+                        ids.cerrar(id)
+                    }
+                    if (esteTicket) return true
                     notas += if (venta.cancelada) "El ticket anterior se cobró con el folio ${venta.folio} y la cancelaron en la ${venta.caja}."
                     else "El ticket anterior sí se cobró: folio ${venta.folio} · ${pesos(venta.cobradoCentavos)}."
                 }
-                r?.cobrado == false -> {
+                // Un «no» cuenta solo si ese cobro ya tiene un rato: recién salido, todavía puede ir en camino.
+                r?.cobrado == false && ids.puedeNegar(id) -> {
                     // Uno mandado a una caja puede estar en su espera: de ese no se dice nada (si se cobra, es con su Id).
                     val cobro = ids.noSeCobro(id).lastOrNull { it.cobro }
                     if (id != delTicket && cobro != null) notas += "El ticket anterior (${cobro.contenido.articulos} art.) no se cobró."
@@ -322,16 +350,32 @@ class Cobrador(
             try {
                 val venta = canal.cobrar(solicitud)
                 guardarUltima(caja.id)
-                // Nuevo: se cobró justo esto. Ya estaba: lo de una salida de antes con ese Id (la del total que cobró).
-                val salidas = ids.cerrar(solicitud.id)
-                val cobrado = if (venta.yaCobrada) LoCobrado.de(venta, salidas) else LoCobrado(venta, lleva)
-                // Una que ya estaba y la cancelaron en la caja: no se cobró otra vez, pero tampoco cuenta como cobrada.
-                if (!venta.cancelada) anotar(venta)
-                _estado.update {
-                    it.copy(cobrando = false, cobrada = venta, impresion = venta.impresion, errorDeImpresion = null, nota = null, cobradoExacto = cobrado.exacto)
+                if (venta.id.isNotEmpty() && !venta.id.equals(solicitud.id, ignoreCase = true)) {
+                    // El Id de la venta es el del ticket: otra no es lo que se cobró. No se concluye nada; sigue en duda.
+                    _estado.update { it.copy(cobrando = false, error = "La caja principal contestó con otra venta (folio ${venta.folio}). $EN_DUDA") }
+                    return@launch
                 }
-                alCobrarse(cobrado)
+                // Nuevo: se cobró justo esto. Ya estaba: lo de una salida de antes con ese Id (la del total que cobró).
+                val salidas = ids.salidasDe(solicitud.id)
+                val cobrado = if (venta.yaCobrada) LoCobrado.de(venta, salidas) else LoCobrado(venta, lleva)
+                val todoEstaba = alCobrarse(cobrado)
+                // Una que ya estaba y la cancelaron en la caja: no se cobró otra vez, pero tampoco cuenta como cobrada. Una que
+                // ya estaba porque se mandó a una caja y se cobró allá (sin otro cobro de aquí con ese Id), tampoco.
+                val deAntes = salidas.filter { it.n != salida.n }
+                if (!venta.cancelada && (!venta.yaCobrada || deAntes.isEmpty() || deAntes.any { it.cobro })) anotar(venta)
+                _estado.update {
+                    it.copy(
+                        cobrando = false, cobrada = venta, impresion = venta.impresion, errorDeImpresion = null, nota = null,
+                        cobradoExacto = cobrado.exacto && todoEstaba,
+                    )
+                }
                 alCobrar(venta)
+                // Primero el ticket sin lo cobrado en el disco, y después se cierra el Id (sin cortarse a la mitad si la hoja
+                // se vuelve a abrir).
+                withContext(NonCancellable) {
+                    ticketEnDisco()
+                    ids.cerrar(solicitud.id)
+                }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: NoSeMando) {
@@ -423,15 +467,19 @@ class Cobrador(
 
     private fun mensajeDe(e: NoSeMando): String = when {
         e.http == 404 && e.codigo == null -> POS_SIN_COBRO
-        // Sin respuesta al cobrar: no se sabe si se cobró. Con el mismo Id (guardado con el ticket), volver a cobrar no cobra
-        // dos veces.
-        _estado.value.cobrando && !e.rechazado -> listOfNotNull(e.message?.takeIf { e.sinRed }, EN_DUDA).joinToString(" ")
+        // Sin respuesta al cobrar (o un error sin código): no se sabe si se cobró. Con el mismo Id (guardado con el ticket),
+        // volver a cobrar no cobra dos veces. Lo que dijo el servicio también se enseña: puede repetirse en cada intento.
+        _estado.value.cobrando && !e.rechazado -> listOfNotNull(e.message?.takeIf { it.isNotBlank() }, EN_DUDA).joinToString(" ")
         else -> e.message ?: "La caja principal no lo aceptó."
     }
 
     companion object {
         /** Lo que se dice de un cobro que no contestó. No dice «no se cobró»: no se sabe. */
         const val EN_DUDA = "No se sabe si se cobró. Vuelve a tocar «Cobrar»: va con el mismo número de ticket y no se cobra dos veces."
+
+        /** Lo que se dice de un ticket que salió a cobrar en otra sucursal sin respuesta: aquí sería otra venta. */
+        const val EN_DUDA_EN_OTRA_SUCURSAL =
+            "Este ticket salió a cobrar en otra sucursal y no se sabe si se cobró: revísalo allá antes de cobrarlo aquí."
 
         const val CODIGO_IMPRESIONES = "impresiones"
         const val CODIGO_CONTROL_PRINT = "control-print"
