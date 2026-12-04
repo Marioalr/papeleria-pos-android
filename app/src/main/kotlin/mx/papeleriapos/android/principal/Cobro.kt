@@ -110,6 +110,8 @@ data class EstadoCobro(
     val cobrada: VentaCobradaDto? = null,
     /** false: no se supo qué parte del ticket entró en esa venta (se cambió después de un cobro sin respuesta); hay que revisarlo. */
     val cobradoExacto: Boolean = true,
+    /** Se cobró, pero el ticket sin lo cobrado no quedó en el disco (¿sin espacio?): «Cobrado» lo dice ([Cobrador.TICKET_SIN_GUARDAR]). */
+    val ticketSinGuardar: Boolean = false,
     /** Qué pasó con el ticket: lo que contestó el cobro o, después, «Imprimir el ticket». null: el POS no lo dijo. */
     val impresion: ImpresionDto? = null,
     val imprimiendo: Boolean = false,
@@ -148,7 +150,8 @@ data class EstadoCobro(
  *
  * Lo que salió y no contestó se anota antes de mandarlo. Al abrir, primero se pregunta al servicio por eso: si ya es una
  * venta, se enseña «Ya estaba cobrado» y se quita del ticket; si el servicio no sabe contestar (uno de antes, o sin red),
- * se sigue en duda y se puede cobrar igual (con el mismo Id). Nunca se bloquea la venta.
+ * se sigue en duda y se puede cobrar igual (con el mismo Id). Lo que está en duda nunca bloquea la venta; solo no sale un
+ * cobro que el celular no pudo guardar antes de mandarlo ([SIN_DISCO]), y se dice cómo seguir.
  *
  * @param ultima la caja en que entró el último cobro (en el disco); [guardarUltima] la guarda.
  */
@@ -174,10 +177,11 @@ class Cobrador(
      */
     private val alCobrarse: (LoCobrado) -> Boolean = { true },
     /**
-     * Espera a que el ticket, sin lo cobrado, esté en el disco. Hasta entonces el Id no se cierra: si la app se cierra en
-     * medio, el ticket sigue con su Id en duda y al abrir «Cobrar» se pregunta por él (no se cobra otra vez).
+     * Espera a que el ticket, sin lo cobrado, esté en el disco, y dice si quedó. Hasta entonces el Id no se cierra (y si no
+     * quedó, tampoco): si la app se cierra en medio, el ticket sigue con su Id en duda y al abrir «Cobrar» se pregunta por
+     * él (no se cobra otra vez).
      */
-    private val ticketEnDisco: suspend () -> Unit = {},
+    private val ticketEnDisco: suspend () -> Boolean = { true },
 ) {
     private val _estado = MutableStateFlow(EstadoCobro(imprimir = imprimirDeFabrica()))
     val estado: StateFlow<EstadoCobro> = _estado.asStateFlow()
@@ -268,7 +272,15 @@ class Cobrador(
         val notas = ArrayList<String>()
         // Este ticket salió a cobrar en otra sucursal y no se sabe si se cobró: aquí no se puede preguntar por él.
         if (ids.enDudaEnOtraSucursal(contenido)) notas += EN_DUDA_EN_OTRA_SUCURSAL
+        var sinGuardar = false
         for ((id, salidas) in ids.porPreguntar()) {
+            // Ya se cobró en este proceso y salió del ticket; solo falta que el ticket quede en el disco para cerrarlo.
+            if (ids.yaQuitado(id)) {
+                withContext(NonCancellable) {
+                    if (ticketEnDisco()) ids.cerrar(id) else sinGuardar = true
+                }
+                continue
+            }
             val r = try {
                 canal.estadoDelCobro(id)
             } catch (e: NoSeMando) {
@@ -290,12 +302,15 @@ class Cobrador(
                         }
                     }
                     // Primero el ticket sin lo cobrado en el disco, y después se cierra el Id (sin cortarse a la mitad si la hoja
-                    // se vuelve a abrir).
-                    withContext(NonCancellable) {
-                        ticketEnDisco()
-                        ids.cerrar(id)
+                    // se vuelve a abrir). Si no quedó en el disco, el Id sigue en duda ahí; en este proceso ya salió.
+                    val quedo = withContext(NonCancellable) {
+                        ticketEnDisco().also { if (it) ids.cerrar(id) else ids.sinTicketEnDisco(id) }
                     }
-                    if (esteTicket) return true
+                    if (esteTicket) {
+                        if (!quedo) _estado.update { it.copy(ticketSinGuardar = true) }
+                        return true
+                    }
+                    if (!quedo) sinGuardar = true
                     notas += if (venta.cancelada) "El ticket anterior se cobró con el folio ${venta.folio} y la cancelaron en la ${venta.caja}."
                     else "El ticket anterior sí se cobró: folio ${venta.folio} · ${pesos(venta.cobradoCentavos)}."
                 }
@@ -309,6 +324,7 @@ class Cobrador(
                 salidas.any { it.cobro } -> notas += "No se sabe si se cobró el ticket anterior: revísalo en las ventas del día de la caja."
             }
         }
+        if (sinGuardar) notas += TICKET_SIN_GUARDAR
         _estado.update { it.copy(nota = notas.joinToString(" ").ifEmpty { null }) }
         return false
     }
@@ -328,7 +344,7 @@ class Cobrador(
     /**
      * Cobra. Si el servicio lo cobró, [alCobrarse] (la pantalla quita del ticket lo cobrado y enseña «Cobrado») y [alCobrar];
      * si no, el error se queda en la hoja y el ticket, en el celular. Antes de mandarlo se anota que salió: si no contesta
-     * (o Android cierra la app), queda en duda con su Id.
+     * (o Android cierra la app), queda en duda con su Id. Si eso no queda en el disco, no se manda ([SIN_DISCO]).
      */
     fun cobrar(alCobrar: (VentaCobradaDto) -> Unit = {}) {
         val e = _estado.value
@@ -344,7 +360,10 @@ class Cobrador(
             ids.delTicket(lleva), renglones, listOf(cobro), caja = caja.id, totalVisto = e.total, imprimir = e.pideTicket,
             impresiones = impresiones.delModulo, impresionesControlPrint = impresiones.controlPrint,
         )
-        val salida = ids.salio(solicitud.id, cobro = true, lleva, e.total)
+        val salida = ids.salio(solicitud.id, cobro = true, lleva, e.total) ?: run {
+            _estado.update { it.copy(error = SIN_DISCO) }
+            return
+        }
         _estado.update { it.copy(cobrando = true, error = null) }
         trabajo = alcance.launch {
             try {
@@ -371,10 +390,15 @@ class Cobrador(
                 }
                 alCobrar(venta)
                 // Primero el ticket sin lo cobrado en el disco, y después se cierra el Id (sin cortarse a la mitad si la hoja
-                // se vuelve a abrir).
+                // se vuelve a abrir). Si no quedó en el disco, el Id sigue en duda ahí (en este proceso ya salió) y
+                // «Cobrado» lo dice.
                 withContext(NonCancellable) {
-                    ticketEnDisco()
-                    ids.cerrar(solicitud.id)
+                    if (ticketEnDisco()) {
+                        ids.cerrar(solicitud.id)
+                    } else {
+                        ids.sinTicketEnDisco(solicitud.id)
+                        _estado.update { it.copy(ticketSinGuardar = true) }
+                    }
                 }
             } catch (ex: CancellationException) {
                 throw ex
@@ -480,6 +504,16 @@ class Cobrador(
         /** Lo que se dice de un ticket que salió a cobrar en otra sucursal sin respuesta: aquí sería otra venta. */
         const val EN_DUDA_EN_OTRA_SUCURSAL =
             "Este ticket salió a cobrar en otra sucursal y no se sabe si se cobró: revísalo allá antes de cobrarlo aquí."
+
+        /**
+         * El celular no pudo guardar que el cobro sale (sin espacio, un error de Android): no se manda, y se dice cómo seguir.
+         * Si la app se cerrara con un cobro mandado sin guardar, no quedaría en duda y se podría cobrar otra vez.
+         */
+        const val SIN_DISCO =
+            "No se cobró: el celular no pudo guardar el cobro antes de mandarlo (¿sin espacio?). Libera espacio y vuelve a tocar «Cobrar», o cóbralo en la caja."
+
+        /** Se cobró, pero el ticket sin lo cobrado no quedó guardado en el celular: lo dicen «Cobrado» y la nota de «Cobrar». */
+        const val TICKET_SIN_GUARDAR = "El celular no pudo guardar el ticket después del cobro (¿sin espacio?): libera espacio."
 
         const val CODIGO_IMPRESIONES = "impresiones"
         const val CODIGO_CONTROL_PRINT = "control-print"

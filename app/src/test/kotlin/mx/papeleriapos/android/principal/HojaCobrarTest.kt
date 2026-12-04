@@ -217,6 +217,17 @@ class HojaCobrarTest {
     }
 
     @Test
+    fun `cobrado dice cuando el ticket no quedo guardado en el celular`() {
+        val venta = VentaCobradaDto(id = "v", folio = "7", caja = "Caja 1", totalCentavos = 4600, cobradoCentavos = 4600)
+        val sinGuardar = mutableStateOf(false)
+        compose.setContent { TemaEscaner(oscuro = false) { HojaCobrado(venta, sinGuardar = sinGuardar.value) {} } }
+        compose.onNodeWithTag("cobrado-sin-guardar").assertDoesNotExist()
+        sinGuardar.value = true
+        compose.onNodeWithTag("cobrado-sin-guardar").assertTextEquals(Cobrador.TICKET_SIN_GUARDAR)
+        compose.onNodeWithTag("cobrado-titulo").assertTextEquals("Cobrado")
+    }
+
+    @Test
     fun `una venta que cancelaron en la caja dice lo que paso, sin cambio ni ticket que pedir`() {
         val venta = VentaCobradaDto(
             id = "v", folio = "7", caja = "Caja 1", articulos = 1.0, totalCentavos = 4600, cobradoCentavos = 5000, cambioCentavos = 400,

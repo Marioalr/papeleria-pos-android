@@ -189,21 +189,32 @@ data class IdsGuardados(
  *
  * También guarda lo que salió con cada Id y no contestó ([Salida]): antes de usar otro Id, [Cobrador] pregunta al servicio
  * por esos; y cuando uno resulta cobrado, con esto se sabe qué quitar del ticket. Solo se pregunta (y se cierra o se
- * niega) lo que salió en la sucursal en uso, y nada pasado [PLAZO_MS].
+ * niega) lo que salió en la sucursal en uso, y nada pasado [PLAZO_MS] (salvo lo del ticket de ahora: ese sigue).
  *
- * @param leer y [guardar]: el texto en el disco (null: nada).
+ * Al abrir la app, el ticket recién leído del disco toma el Id de lo que salió en duda si lo trae tal cual
+ * ([ligarAlAbrir]): así sigue siendo ese ticket aunque después se toque.
+ *
+ * @param leer y [guardar]: el texto en el disco (null: nada). [guardar] dice si quedó: si no (sin espacio, un error de
+ * Android), lo de [salio] no sale.
  * @param caja la caja de este celular en la sucursal en uso.
  * @param alFallar lo que no se pudo leer del disco (se empieza de cero), para el registro.
  */
 class IdsDeTicket(
     private val leer: () -> String? = { null },
-    private val guardar: (String?) -> Unit = {},
+    private val guardar: (String?) -> Boolean = { true },
     private val caja: () -> String? = { null },
     private val reloj: () -> Long = System::currentTimeMillis,
     private val alFallar: (String) -> Unit = {},
     private val nuevoId: () -> String = { UUID.randomUUID().toString() },
 ) {
     private var guardados: IdsGuardados? = null
+
+    /**
+     * Ids cobrados (o que se quedó una caja) en este proceso cuyo contenido ya salió del ticket, pero el ticket no quedó en el
+     * disco ([sinTicketEnDisco]). En el disco siguen en duda: si la app se cierra, al abrir se liga el ticket de antes y se
+     * pregunta. Mientras tanto, en este proceso ya se sabe: no se pregunta por ellos ni se vuelve a quitar nada.
+     */
+    private val quitados = HashSet<String>()
 
     private fun actuales(): IdsGuardados = guardados ?: try {
         leer()?.let { JsonDelPos.decodeFromString(IdsGuardados.serializer(), it) } ?: IdsGuardados()
@@ -212,18 +223,25 @@ class IdsDeTicket(
         IdsGuardados()
     }.also { guardados = it }
 
-    private fun cambiar(cambio: (IdsGuardados) -> IdsGuardados) {
+    /** Cambia lo de memoria y lo guarda; false si no quedó en el disco (en memoria sí). Se guarda todo: lo de antes también. */
+    private fun cambiar(cambio: (IdsGuardados) -> IdsGuardados): Boolean {
         val antes = actuales()
         val ahora = cambio(antes)
-        if (ahora == antes) return
+        if (ahora == antes) return true
         guardados = ahora
-        guardar(JsonDelPos.encodeToString(IdsGuardados.serializer(), ahora))
+        return guardar(JsonDelPos.encodeToString(IdsGuardados.serializer(), ahora))
     }
 
-    /** Lo que salió hace más de [PLAZO_MS] (o sin hora) se suelta: ya no se pregunta ni se avisa por ello. */
+    /**
+     * Lo que salió hace más de [PLAZO_MS] (o sin hora) se suelta: ya no se pregunta ni se avisa por ello. Lo del Id del ticket
+     * de ahora, no: ese ticket sigue en el celular y, si se cobró, hay que saberlo antes de cobrarlo otra vez.
+     */
     private fun soltarViejas() {
         val ahora = reloj()
-        cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.filter { it.hora > 0 && ahora - it.hora < PLAZO_MS }) }
+        cambiar { g ->
+            val delTicket = g.ticketDeAqui()
+            g.copy(sinRespuesta = g.sinRespuesta.filter { (it.hora > 0 && ahora - it.hora < PLAZO_MS) || it.id == delTicket || it.id in quitados })
+        }
     }
 
     /** Si [s] salió en la sucursal en uso: solo ahí se puede preguntar por ella, cerrarla o negarla. */
@@ -254,23 +272,51 @@ class IdsDeTicket(
     @Synchronized
     fun ticket(): String? = actuales().ticketDeAqui()
 
-    /** [contenido] sale con [id] (a cobrar o a mandar): se anota antes de mandarlo, porque puede no contestar. */
+    /**
+     * Al abrir la app, con el ticket recién leído del disco y antes de que se toque: si trae tal cual un renglón de algo que
+     * salió sin respuesta (aunque tenga más de [PLAZO_MS]), es ese ticket y toma su Id, en la sucursal donde salió. Así, si
+     * luego se toca (otra lectura, el +), sigue siendo ese ticket: la pregunta por su Id quita lo ya cobrado por su número y
+     * se cobra solo lo nuevo. No da Ids nuevos, y un ticket que ya tiene Id no cambia.
+     */
     @Synchronized
-    fun salio(id: String, cobro: Boolean, contenido: Contenido, totalCentavos: Long? = null): Salida {
+    fun ligarAlAbrir(contenido: Contenido) {
+        val g = actuales()
+        if (g.ticketDeAqui() != null || contenido.piezas.isEmpty()) return
+        val renglones = contenido.piezas.map(Pieza::comoRenglon)
+        val s = g.sinRespuesta.lastOrNull { s -> deAqui(s) && s.contenido.piezas.any { p -> renglones.any(p::esIgualA) } } ?: return
+        cambiar { it.copy(ticket = s.id, cajaDelTicket = s.caja) }
+    }
+
+    /**
+     * [contenido] sale con [id] (a cobrar o a mandar): se anota antes de mandarlo, porque puede no contestar. Si no quedó en
+     * el disco, null: no debe salir, porque si la app se cerrara después ya no estaría en duda y se podría cobrar otra vez.
+     */
+    @Synchronized
+    fun salio(id: String, cobro: Boolean, contenido: Contenido, totalCentavos: Long? = null): Salida? {
         soltarViejas()
-        val n = actuales().siguiente
+        val antes = actuales()
+        val n = antes.siguiente
         val s = Salida(id, n, cobro, contenido, totalCentavos, caja(), hora = reloj())
-        cambiar { g ->
+        val quedo = cambiar { g ->
             // De las negadas se guardan las últimas: las de antes ya no van a llegar.
             val negadas = g.sinRespuesta.filter { it.negada }.takeLast(NEGADAS_GUARDADAS).map { it.n }.toSet()
             g.copy(sinRespuesta = g.sinRespuesta.filter { !it.negada || it.n in negadas } + s, siguiente = n + 1)
+        }
+        if (!quedo) {
+            // No sale: tampoco se queda en duda, ni en la memoria ni en lo que se lee y guarda en este proceso (commit()
+            // cambia su copia en memoria aunque no escriba): se guarda otra vez lo de antes.
+            guardados = antes
+            guardar(JsonDelPos.encodeToString(IdsGuardados.serializer(), antes))
+            return null
         }
         return s
     }
 
     /** [salida] contestó sin cobrar nada (el servicio la rechazó): ya no está en duda. Las otras con su Id siguen. */
     @Synchronized
-    fun contesto(salida: Salida) = cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.filterNot { it.n == salida.n }) }
+    fun contesto(salida: Salida) {
+        cambiar { g -> g.copy(sinRespuesta = g.sinRespuesta.filterNot { it.n == salida.n }) }
+    }
 
     /**
      * Lo que salió con [id] en esta sucursal (también lo negado), sin cambiar nada: para saber qué se cobró antes de
@@ -287,6 +333,7 @@ class IdsDeTicket(
     @Synchronized
     fun cerrar(id: String): List<Salida> {
         val suyas = salidasDe(id)
+        quitados -= id
         cambiar { g ->
             g.copy(
                 ticket = g.ticket.takeUnless { it == id }, cajaDelTicket = g.cajaDelTicket.takeUnless { g.ticket == id },
@@ -318,9 +365,27 @@ class IdsDeTicket(
         return suyas
     }
 
+    /**
+     * Lo cobrado (o lo que se quedó una caja) con [id] ya salió del ticket, pero el ticket no quedó en el disco: [id] no se
+     * cierra. En el disco sigue en duda; si la app se cierra, al abrir el ticket de antes se liga a él ([ligarAlAbrir]) y se
+     * pregunta. En este proceso ya se sabe ([yaQuitado]): el ticket que sigue lleva otro Id, y no se pregunta por [id] ni se
+     * vuelve a quitar nada; solo se intenta otra vez guardar el ticket para cerrarlo.
+     */
+    @Synchronized
+    fun sinTicketEnDisco(id: String) {
+        quitados += id
+        cambiar { g -> if (g.ticket == id) g.copy(ticket = null, cajaDelTicket = null) else g }
+    }
+
+    /** Ya salió del ticket en este proceso lo de [id], y solo falta guardarlo ([sinTicketEnDisco]). */
+    @Synchronized
+    fun yaQuitado(id: String): Boolean = id in quitados
+
     /** El ticket se vació: el siguiente es otro. Lo que salió sin respuesta se queda, para preguntar por ello. */
     @Synchronized
-    fun vaciado() = cambiar { it.copy(ticket = null, cajaDelTicket = null) }
+    fun vaciado() {
+        cambiar { it.copy(ticket = null, cajaDelTicket = null) }
+    }
 
     /** Lo que salió sin respuesta en esta sucursal, por Id (por cada uno hay que preguntar), el más viejo primero. */
     @Synchronized
@@ -437,10 +502,10 @@ class Mandador(
     /** El Id de cada ticket, el mismo que usa el cobro: mandarlo y luego cobrarlo no lo duplica. */
     private val ids: IdsDeTicket = IdsDeTicket(),
     /**
-     * Espera a que el ticket, sin lo que ya tiene la caja, esté en el disco. Hasta entonces el Id no se cierra: si la app se
-     * cierra en medio, el ticket sigue con su Id y lo mandado, en duda.
+     * Espera a que el ticket, sin lo que ya tiene la caja, esté en el disco, y dice si quedó. Hasta entonces el Id no se
+     * cierra (y si no quedó, tampoco): si la app se cierra en medio, el ticket sigue con su Id y lo mandado, en duda.
      */
-    private val ticketEnDisco: suspend () -> Unit = {},
+    private val ticketEnDisco: suspend () -> Boolean = { true },
 ) {
     private val _estado = MutableStateFlow(EstadoMandar())
     val estado: StateFlow<EstadoMandar> = _estado.asStateFlow()
@@ -489,7 +554,10 @@ class Mandador(
         val renglones = renglonesParaMandar(ticket, catalogo)
         val contenido = Contenido.de(ticket, impresiones)
         val id = ids.delTicket(contenido)
-        val salida = ids.salio(id, cobro = false, contenido)
+        val salida = ids.salio(id, cobro = false, contenido) ?: run {
+            _estado.update { it.copy(error = SIN_DISCO) }
+            return
+        }
         _estado.update { it.copy(mandando = true, error = null) }
         trabajo = alcance.launch {
             try {
@@ -506,10 +574,10 @@ class Mandador(
                     } else {
                         alMandar("${textoEnviado(r)} · revisa con la caja: puede tenerlo como estaba antes", antes.fold(contenido) { a, s -> a.comun(s.contenido) })
                     }
-                    // Primero el ticket sin lo mandado en el disco, y después se cierra el Id (sin cortarse a la mitad).
+                    // Primero el ticket sin lo mandado en el disco, y después se cierra el Id (sin cortarse a la mitad). Si no
+                    // quedó en el disco, el Id sigue en duda ahí; en este proceso ya salió (el ticket que sigue lleva otro).
                     withContext(NonCancellable) {
-                        ticketEnDisco()
-                        ids.cerrar(id)
+                        if (ticketEnDisco()) ids.cerrar(id) else ids.sinTicketEnDisco(id)
                     }
                 } else {
                     _estado.update {
@@ -532,6 +600,10 @@ class Mandador(
     }
 
     companion object {
+        /** El celular no pudo guardar que el ticket sale (sin espacio, un error de Android): no se manda, y se dice cómo seguir. */
+        const val SIN_DISCO =
+            "No se mandó: el celular no pudo guardar el envío antes de mandarlo (¿sin espacio?). Libera espacio y vuelve a mandarlo, o cóbralo en la caja."
+
         fun textoEnviado(r: TicketMandadoDto): String {
             val articulos = if (r.articulos % 1.0 == 0.0) r.articulos.toLong().toString() else r.articulos.toString()
             return "Enviado a ${r.caja} · $articulos art. · ${pesos(r.totalCentavos)}"

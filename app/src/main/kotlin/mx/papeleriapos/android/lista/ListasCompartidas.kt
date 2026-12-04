@@ -2,11 +2,14 @@ package mx.papeleriapos.android.lista
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,9 +25,13 @@ import java.io.IOException
  *
  * Se lee en segundo plano al crearse (la apertura no espera al disco); lo que se escanee antes de que termine queda
  * arriba de lo guardado ([ListaLecturas.unir]). Cada cambio se escribe en un hilo propio, y si llegan varios seguidos
- * basta con el último.
+ * basta con el último. Si no se pudo escribir (sin espacio, un error del disco), se vuelve a intentar cada [reintentoMs]
+ * hasta que quede o llegue otro cambio.
  */
-class ListasCompartidas internal constructor(private val almacen: AlmacenListas?) {
+class ListasCompartidas internal constructor(
+    private val almacen: AlmacenListas?,
+    private val reintentoMs: Long = REINTENTO_MS,
+) {
     /** Sin disco (las pruebas). */
     constructor() : this(null)
 
@@ -35,18 +42,22 @@ class ListasCompartidas internal constructor(private val almacen: AlmacenListas?
     @Volatile var cargadas: Boolean = almacen == null
         private set
 
+    private val carga = CompletableDeferred<Unit>().apply { if (almacen == null) complete(Unit) }
+
+    /** Espera a que se junte lo guardado en disco con lo de este proceso ([cargadas]). */
+    suspend fun esperarCarga() = carga.await()
+
     fun de(modo: Modo): MutableStateFlow<ListaLecturas> = if (modo == Modo.VENTA) venta else conteo
 
     /**
-     * Escribe ya en el disco la lista de [modo] como está, y espera a que quede. Lo usa el cobro (auditoría 2, A5-01): el Id
-     * del ticket se cierra solo después de que el ticket sin lo cobrado está en el disco. Va en el mismo hilo que las demás
-     * escrituras, así que ninguna de antes queda encima. Sin disco (las pruebas), nada.
+     * Escribe ya en el disco la lista de [modo] como está, espera a que quede y dice si quedó. Lo usa el cobro (auditoría 2,
+     * A5-01): el Id del ticket se cierra solo después de que el ticket sin lo cobrado está en el disco; si no quedó, el Id
+     * sigue en duda. Va en el mismo hilo que las demás escrituras, así que ninguna de antes queda encima. Si todavía no se
+     * leía lo del disco, no quedó (al juntarse, lo de antes regresaría). Sin disco (las pruebas), true.
      */
-    suspend fun guardarYa(modo: Modo) {
-        val a = almacen ?: return
-        withContext(disco) {
-            if (cargadas) a.guardar(modo, de(modo).value)
-        }
+    suspend fun guardarYa(modo: Modo): Boolean {
+        val a = almacen ?: return true
+        return withContext(disco) { cargadas && a.guardar(modo, de(modo).value) }
     }
 
     private fun empezar() {
@@ -59,19 +70,24 @@ class ListasCompartidas internal constructor(private val almacen: AlmacenListas?
                 // Desde aquí cada cambio se guarda; lo que ya está en disco no se vuelve a escribir.
                 var escrita: ListaLecturas? = guardada.takeIf { flujo.value === it }
                 launch {
-                    flujo.collect { l ->
-                        if (l !== escrita) {
-                            a.guardar(modo, l)
-                            escrita = l
-                        }
+                    // Si no quedó, se vuelve a intentar con la misma lista; un cambio nuevo corta la espera y escribe el nuevo.
+                    flujo.collectLatest { l ->
+                        while (l !== escrita && !a.guardar(modo, l)) delay(reintentoMs)
+                        escrita = l
                     }
                 }
-                if (i == Modo.entries.lastIndex) cargadas = true
+                if (i == Modo.entries.lastIndex) {
+                    cargadas = true
+                    carga.complete(Unit)
+                }
             }
         }
     }
 
     companion object {
+        /** Cada cuánto se vuelve a intentar escribir una lista que no quedó en el disco. */
+        const val REINTENTO_MS = 5_000L
+
         /** Un solo hilo para leer y escribir las listas: las escrituras van en orden. */
         @OptIn(ExperimentalCoroutinesApi::class)
         private val disco = Dispatchers.IO.limitedParallelism(1)
@@ -90,35 +106,50 @@ class ListasCompartidas internal constructor(private val almacen: AlmacenListas?
                 }
         }
 
-        /** Unas guardadas en [carpeta], como las de la app: para las pruebas que leen otra vez del disco. */
-        internal fun enCarpeta(carpeta: File): ListasCompartidas = ListasCompartidas(AlmacenListas { carpeta }).also { it.empezar() }
+        /**
+         * Unas guardadas en [carpeta], como las de la app: para las pruebas que leen otra vez del disco. [registrar] recibe lo
+         * que no se pudo leer o escribir (de fábrica, el registro de Android, que en la JVM lanza: así no se esconde).
+         */
+        internal fun enCarpeta(
+            carpeta: File,
+            reintentoMs: Long = REINTENTO_MS,
+            registrar: (String, Throwable) -> Unit = ::alRegistro,
+        ): ListasCompartidas = ListasCompartidas(AlmacenListas(registrar) { carpeta }, reintentoMs).also { it.empezar() }
     }
 }
 
-/** Una lista por modo en `venta.csv` y `conteo.csv`, escritas con renombre atómico. Fuera del hilo principal. */
-internal class AlmacenListas(obtenerCarpeta: () -> File) {
+/**
+ * Una lista por modo en `venta.csv` y `conteo.csv`, escritas con renombre atómico. Fuera del hilo principal. Lo que no se
+ * pudo leer o escribir va a [registrar].
+ */
+internal class AlmacenListas(
+    private val registrar: (String, Throwable) -> Unit = ::alRegistro,
+    obtenerCarpeta: () -> File,
+) {
     private val carpeta: File by lazy(obtenerCarpeta)
 
     fun leer(modo: Modo): ListaLecturas = try {
         val f = archivo(modo)
         if (f.exists()) ListaLecturas.deTexto(f.readText()) else ListaLecturas()
     } catch (e: IOException) {
-        Log.w(ETIQUETA, "No se pudo leer la lista de ${modo.name}", e)
+        registrar("No se pudo leer la lista de ${modo.name}", e)
         ListaLecturas()
     }
 
-    fun guardar(modo: Modo, lista: ListaLecturas) {
-        try {
-            carpeta.mkdirs()
-            archivo(modo).escribirAtomico(lista.aTexto())
-        } catch (e: IOException) {
-            Log.w(ETIQUETA, "No se pudo guardar la lista de ${modo.name}", e)
-        }
+    /** Escribe [lista]; false si no quedó en el disco (sin espacio, un error de Android). */
+    fun guardar(modo: Modo, lista: ListaLecturas): Boolean = try {
+        carpeta.mkdirs()
+        archivo(modo).escribirAtomico(lista.aTexto())
+        true
+    } catch (e: IOException) {
+        registrar("No se pudo guardar la lista de ${modo.name}", e)
+        false
     }
 
     private fun archivo(modo: Modo) = File(carpeta, if (modo == Modo.VENTA) "venta.csv" else "conteo.csv")
+}
 
-    private companion object {
-        const val ETIQUETA = "Listas"
-    }
+/** Lo que no se pudo leer o escribir de las listas, al registro de Android. */
+private fun alRegistro(texto: String, e: Throwable) {
+    Log.w("Listas", texto, e)
 }
