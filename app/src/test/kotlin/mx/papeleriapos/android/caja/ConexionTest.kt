@@ -124,6 +124,9 @@ class ConexionTest {
     private fun darDeAlta(): Alta = espera {
         val alta = conexion.darDeAlta(direccion, "luis", "1234", "s1", "Celular de Luis", "CEL")
         conexion.copia.filterNotNull().first()
+        // La copia sale antes de que la descarga, en su hilo, anote lo demás (el resumen, la red y que ya no está bajando): con la
+        // PC cargada, la prueba alcanzaba a leer el estado a la mitad (estado.copia vacía, NullPointerException, 2026-12-03).
+        conexion.estado.first { it.copia != null && !it.bajando }
         alta
     }
 
