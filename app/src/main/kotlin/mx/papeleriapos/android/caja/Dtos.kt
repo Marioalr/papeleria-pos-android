@@ -375,7 +375,8 @@ data class CobroHechoDto(
 data class VentaCobradaDto(
     val id: String = "",
     val folio: String = "",
-    val folioEleventa: String? = null,
+    /** En el piloto, el folio que dio eleventa: un número, como lo manda el POS (`int?`). La app no lo enseña. */
+    val folioEleventa: Int? = null,
     val cajaId: String = "",
     val caja: String = "",
     val cajero: String = "",
@@ -391,7 +392,19 @@ data class VentaCobradaDto(
     val yaCobrada: Boolean = false,
     /** Qué pasó con el ticket (paso 11); null con un POS que todavía no imprime lo del celular. */
     val impresion: ImpresionDto? = null,
+    /**
+     * Esa venta se cobró y después la cancelaron en una caja (con [yaCobrada]). No se vuelve a cobrar ni cuenta en «Lo que
+     * cobré»: se dice lo que pasó. Un POS que todavía no lo manda: false.
+     */
+    val cancelada: Boolean = false,
 )
+
+/**
+ * `GET /api/cajas/{id}/cobrar/{ticketId}` (auditoría 2, A5-01): si el ticket con ese Id ya es una venta. [cobrado] null: la
+ * respuesta no lo dijo (no se concluye nada); solo un false que llegó aquí, con el mismo [id], dice que no se cobró.
+ */
+@Serializable
+data class EstadoDelCobroDto(val id: String = "", val cobrado: Boolean? = null, val venta: VentaCobradaDto? = null)
 
 // ---- La foto del producto (docs/celular-como-caja.md del POS, paso 12) ----
 

@@ -150,7 +150,7 @@ class ImpresionesContraElPosTest {
             println("Cajas: " + cargado.cajas!!.joinToString { "${it.nombre} recibe=${it.recibe}" })
             mandador.elegir(cajaQueRecibe!!)
             var texto: String? = null
-            mandador.mandar(ListaLecturas(), CatalogoDeProductos(emptyList()), ImpresionesDelTicket(alta.caja.id, listOf(tarjeta.enTicket()))) { texto = it }
+            mandador.mandar(ListaLecturas(), CatalogoDeProductos(emptyList()), ImpresionesDelTicket(alta.caja.id, listOf(tarjeta.enTicket()))) { t, _ -> texto = t }
             // alMandar llega justo después de que «mandando» se apaga: se espera el texto, no otro estado.
             withTimeout(20_000) { while (texto == null && mandador.estado.value.error == null) kotlinx.coroutines.delay(100) }
             val fin = mandador.estado.value

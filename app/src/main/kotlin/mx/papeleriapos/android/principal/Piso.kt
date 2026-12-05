@@ -197,6 +197,24 @@ class Piso(
     @Volatile var bloqueada = false
 
     /**
+     * El ticket se vació (tenía renglones o impresiones y ya no): el que sigue es otro y lleva otro Id
+     * ([IdsDeTicket.vaciado]). Se avisa aquí, en cada cambio que lo deja vacío, y no observando la lista: un StateFlow puede
+     * saltarse el momento en que quedó vacío si enseguida se escanea otra cosa.
+     */
+    var alVaciarse: () -> Unit = {}
+
+    /** Cambia [lista] y, si es el ticket y con eso se vació, lo avisa ([alVaciarse]). Devuelve cómo quedó. */
+    private fun cambiarLista(lista: MutableStateFlow<ListaLecturas>, cambio: (ListaLecturas) -> ListaLecturas): ListaLecturas {
+        var antes: ListaLecturas? = null
+        val tras = lista.updateAndGet { l ->
+            antes = l
+            cambio(l)
+        }
+        if (lista === venta && antes?.renglones?.isNotEmpty() == true && tras.renglones.isEmpty() && _impresiones.value.vacio) alVaciarse()
+        return tras
+    }
+
+    /**
      * El aviso que espera a que se cierre el menú (taparía ↑ y ↖) o el precio en grande (es para el cliente): sale al
      * cerrarlo, con su tiempo completo.
      */
@@ -391,7 +409,7 @@ class Piso(
     /** Deslizar un tramo corto (o el − del ticket completo): uno menos; en 1 lo quita, con «Deshacer». */
     fun menosUno(id: Long) {
         var quitado: Pair<Renglon, Int>? = null
-        val tras = listaActual.updateAndGet { l ->
+        val tras = cambiarLista(listaActual) { l ->
             val i = l.renglones.indexOfFirst { it.id == id }
             quitado = if (i >= 0 && l.renglones[i].cantidad == 1) l.renglones[i] to i else null
             l.menosUno(id)
@@ -402,7 +420,7 @@ class Piso(
     /** Deslizar hasta el fondo: quita el renglón entero, con todas sus piezas; «Deshacer» lo regresa como estaba. */
     fun quitar(id: Long) {
         var quitado: Pair<Renglon, Int>? = null
-        val tras = listaActual.updateAndGet { l ->
+        val tras = cambiarLista(listaActual) { l ->
             val i = l.renglones.indexOfFirst { it.id == id }
             quitado = if (i >= 0) l.renglones[i] to i else null
             l.quitar(id)
@@ -419,7 +437,7 @@ class Piso(
     /** La cantidad tecleada; 0 («Quitar») lo quita y, como deslizar, se puede deshacer. */
     fun conCantidad(id: Long, cantidad: Int) {
         var quitado: Pair<Renglon, Int>? = null
-        val tras = listaActual.updateAndGet { l ->
+        val tras = cambiarLista(listaActual) { l ->
             val i = l.renglones.indexOfFirst { it.id == id }
             quitado = if (i >= 0 && cantidad <= 0) l.renglones[i] to i else null
             l.conCantidad(id, cantidad, reloj())
@@ -443,49 +461,78 @@ class Piso(
     }
 
     /**
-     * La caja ya guardó el ticket en su espera: se vacía (sin «Deshacer»: ya está en la caja), se cierran «¿A qué caja?» y el
-     * ticket completo, y el aviso lo dice («Enviado a Caja 2 · 4 art. · $129.50»). Lo siguiente que se escanee es otro ticket.
+     * La caja ya guardó el ticket en su espera: sale del ticket lo que se mandó ([salio]; sin «Deshacer»: ya está en la caja),
+     * se cierran «¿A qué caja?» y el ticket completo, y el aviso lo dice («Enviado a Caja 2 · 4 art. · $129.50»). Lo que se
+     * escaneó mientras se mandaba se queda (auditoría 2, A5-02): es el ticket que sigue.
      */
-    fun mandado(texto: String) {
-        venta.update { it.vaciar() }
-        guardarImpresiones(ImpresionesDelTicket.NINGUNA)
+    fun mandado(texto: String, salio: Contenido) {
+        quitarLoQueSalio(salio)
         _noEsta.value = null
         hojaDeAbajo = null
         cerrarHoja(hizoAlgo = true)
-        avisar(texto)
+        val quedan = venta.value.total
+        avisar(if (quedan == 0) texto else "$texto · ${if (quedan == 1) "queda 1 art." else "quedan $quedan art."} en el ticket")
     }
 
     /**
-     * La caja principal recibió el conteo: se vacía (sin «Deshacer»: ya está en la caja, donde lo revisan) y se dice a
-     * qué caja llegó. La pantalla regresa a vender.
+     * La caja principal recibió el conteo: salen los renglones que se mandaron ([mandados]; sin «Deshacer»: ya está en la
+     * caja, donde lo revisan) y se dice a qué caja llegó. Lo que se contó mientras se mandaba se queda (auditoría 2, A5-03).
+     * true si el conteo quedó vacío: entonces la pantalla regresa a vender; si no, se sigue contando.
      */
-    fun conteoMandado(texto: String) {
-        conteo.update { it.vaciar() }
+    fun conteoMandado(texto: String, mandados: List<Renglon>): Boolean {
+        val quedan = conteo.updateAndGet { it.sinLoContado(mandados) }.renglones.size
         _noEsta.value = null
         hojaDeAbajo = null
         cerrarHoja(hizoAlgo = true)
-        avisar(texto)
+        avisar(if (quedan == 0) texto else "$texto · ${if (quedan == 1) "queda 1 producto" else "quedan $quedan productos"} por mandar")
+        return quedan == 0
     }
 
     /**
-     * El servicio ya cobró el ticket: se vacía (sin «Deshacer»: ya es una venta) y, en lugar del cobro, queda «Cobrado» con
-     * el cambio. Lo siguiente que se escanee es otro ticket.
+     * El servicio ya cobró el ticket: sale de él lo que se cobró ([LoCobrado.contenido]; sin «Deshacer»: ya es una venta) y,
+     * con [LoCobrado.ensenar], en lugar del cobro queda «Cobrado» con el cambio. Lo que se escaneó mientras se cobraba se
+     * queda (auditoría 2, A5-02): es el ticket que sigue, con otro Id.
      */
-    fun cobrado() {
-        venta.update { it.vaciar() }
-        guardarImpresiones(ImpresionesDelTicket.NINGUNA)
+    fun cobrado(lo: LoCobrado): Boolean {
+        val todoEstaba = quitarLoQueSalio(lo.contenido, lo.soloIdenticos, revisar = lo.pudoEntrar)
+        if (!lo.ensenar) return todoEstaba
         _noEsta.value = null
         hojaDeAbajo = null
         abiertaPor = null
         _aviso.value = null
         avisoEnEspera = null
         _hoja.value = Hoja.Cobrado
+        return todoEstaba
+    }
+
+    /**
+     * Lo que ya salió del celular (cobrado o en una caja) deja el ticket: sus renglones, por su número, y sus impresiones.
+     * Devuelve si todo [revisar] (lo que pudo salir) seguía en el ticket; si no (se quitó algo y se volvió a escanear), no
+     * se sabe qué de lo que queda ya salió.
+     */
+    private fun quitarLoQueSalio(salio: Contenido, soloIdenticos: Boolean = false, revisar: Contenido = salio): Boolean {
+        val antes = _impresiones.value
+        val impresionesEstaban = revisar.delModulo.all { d -> antes.delModulo.orEmpty().any { it.equals(d, ignoreCase = true) } } &&
+            revisar.deControlPrint.all { c -> antes.controlPrint.orEmpty().any { it.id == c } }
+        var estaba = true
+        if (!salio.vacio || !revisar.vacio) {
+            val piezas = salio.piezas.map(Pieza::comoRenglon)
+            cambiarLista(venta) { l ->
+                estaba = l.tieneTodo(revisar.piezas.map(Pieza::comoRenglon), soloIdenticos)
+                l.sinLoQueSalio(piezas, soloIdenticos)
+            }
+        }
+        if (!salio.vacio) {
+            val quedan = antes.ajustar(quitarDelModulo = salio.delModulo, quitarDeControlPrint = salio.deControlPrint)
+            guardarImpresiones(if (quedan.vacio) ImpresionesDelTicket.NINGUNA else quedan)
+        }
+        return estaba && impresionesEstaban
     }
 
     /** «Empezar otro ticket»: lo vacía; se puede deshacer (lo leído después queda arriba). */
     fun empezarOtroTicket() {
         var antes: List<Renglon> = emptyList()
-        val tras = venta.updateAndGet { l ->
+        val tras = cambiarLista(venta) { l ->
             antes = l.renglones
             l.vaciar()
         }
@@ -539,9 +586,11 @@ class Piso(
     }
 
     private fun guardarImpresiones(i: ImpresionesDelTicket) {
-        if (_impresiones.value == i) return
+        val antes = _impresiones.value
+        if (antes == i) return
         _impresiones.value = i
         almacen.guardarImpresiones(if (i.vacio) null else i.texto())
+        if (!antes.vacio && i.vacio && venta.value.renglones.isEmpty()) alVaciarse()
     }
 
     /**
@@ -551,7 +600,7 @@ class Piso(
      */
     fun deshacerTicket() {
         var antes: ListaLecturas? = null
-        venta.update { l ->
+        cambiarLista(venta) { l ->
             antes = l
             l.deshacer()
         }
@@ -728,7 +777,7 @@ class Piso(
         _aviso.value = null
         a.regresaImpresiones?.let(::guardarImpresiones)
         val d = a.deshace ?: return
-        (if (a.enConteo) conteo else venta).update { d.aplicar(it) }
+        cambiarLista(if (a.enConteo) conteo else venta) { d.aplicar(it) }
     }
 
     companion object {

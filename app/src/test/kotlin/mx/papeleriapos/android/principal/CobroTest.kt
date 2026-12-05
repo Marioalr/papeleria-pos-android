@@ -307,8 +307,7 @@ class CobroTest {
     fun `el mismo ticket mandado y luego cobrado lleva el mismo Id`() = runTest(hilo) {
         var n = 0
         val ids = IdsDeTicket { "id-${++n}" }
-        val renglones = renglonesParaMandar(ticket(), catalogo)
-        val alMandar = ids.de(LoQueLleva.de(renglones, ImpresionesDelTicket.NINGUNA))
+        val alMandar = ids.delTicket(Contenido.de(ticket()))
         val canal = Canal(listOf(caja1))
         val c = Cobrador(canal, this, { null }, {}, ids)
         c.abrir(ticket(), catalogo)
@@ -317,7 +316,7 @@ class CobroTest {
         advanceUntilIdle()
         assertEquals(alMandar, canal.cobradas.single().id)
         // Ya cobrado, el siguiente ticket (aunque traiga lo mismo) es otro.
-        assertEquals("id-2", ids.de(LoQueLleva.de(renglones, ImpresionesDelTicket.NINGUNA)))
+        assertEquals("id-2", ids.delTicket(Contenido.de(ticket())))
     }
 
     // ---- Imprimir el ticket ----
@@ -444,7 +443,8 @@ class CobroTest {
     @Test
     fun `un cobro sin respuesta no ofrece cambiar de sucursal hasta que se sepa, porque alla se cobraria dos veces`() = runTest(hilo) {
         val canal = Canal(listOf(caja1)).apply { fallaAlCobrar = NoSeMando("No contestó la caja principal.", sinRed = true) }
-        val c = cobrador(canal)
+        val ids = IdsDeTicket()
+        val c = Cobrador(canal, this, { null }, {}, ids)
         c.abrir(ticket(), catalogo)
         advanceUntilIdle()
         c.cobrar {}
@@ -455,8 +455,13 @@ class CobroTest {
         c.abrir(ticket(), catalogo)
         advanceUntilIdle()
         assertFalse("El mismo ticket, en duda", c.estado.value.otraSucursal)
-        // Otro ticket (se quitó el lápiz): ese nunca salió.
+        // Se quitó el lápiz: sigue siendo ese ticket (su Id no depende de lo que lleva; auditoría 2, A5-01), en duda.
         c.abrir(ListaLecturas().sumar(cuaderno.clave, Simbologia.EAN_13, 1L, clave = cuaderno.clave), catalogo)
+        advanceUntilIdle()
+        assertFalse(c.estado.value.otraSucursal)
+        // Vaciado, el que sigue es otro (escaneado después, con su hora): ese nunca salió.
+        ids.vaciado()
+        c.abrir(ListaLecturas().sumar(cuaderno.clave, Simbologia.EAN_13, 5L, clave = cuaderno.clave), catalogo)
         advanceUntilIdle()
         assertTrue(c.estado.value.otraSucursal)
     }

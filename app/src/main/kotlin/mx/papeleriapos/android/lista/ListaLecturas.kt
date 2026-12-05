@@ -229,6 +229,47 @@ class ListaLecturas private constructor(
         return if (cambio) ListaLecturas(nuevos, emptyList(), siguienteId, siguienteLlegada) else this
     }
 
+    /**
+     * Sin lo que ya salió del celular (cobrado, o mandado a una caja): a cada renglón de [salieron] (por su [Renglon.id] y su
+     * código) se le quita la cantidad que salió; lo escaneado después se queda (auditoría 2, A5-02). Un renglón que ya no
+     * está (se quitó, o se empezó otro ticket) no se toca. Sin un paso para deshacer, y lo de antes se olvida: deshacer
+     * regresaría lo que ya es una venta.
+     */
+    fun sinLoQueSalio(salieron: Collection<Renglon>, soloIdenticos: Boolean = false): ListaLecturas {
+        if (salieron.isEmpty()) return this
+        val quitar = salieron.groupBy { it.id to it.codigo }
+        val nuevos = renglones.mapNotNull { r ->
+            // [soloIdenticos]: de un ticket que ya se vació; solo el mismo renglón tal cual (con su hora), no otro con su número.
+            val suyos = quitar[r.id to r.codigo]?.filter { !soloIdenticos || it.hora == r.hora } ?: return@mapNotNull r
+            val salio = suyos.sumOf { it.cantidad }
+            if (salio == 0) r else if (r.cantidad > salio) r.copy(cantidad = r.cantidad - salio) else null
+        }
+        return ListaLecturas(nuevos, emptyList(), siguienteId, siguienteLlegada)
+    }
+
+    /**
+     * Si todo [salieron] sigue en la lista: cada renglón por su número y su código (con [soloIdenticos], también su hora),
+     * con por lo menos esa cantidad. Si no, [sinLoQueSalio] no encuentra algo (se quitó y quizá se volvió a escanear como
+     * otro renglón) y no se sabe qué de lo que queda ya salió.
+     */
+    fun tieneTodo(salieron: Collection<Renglon>, soloIdenticos: Boolean = false): Boolean =
+        salieron.groupBy { it.id to it.codigo }.all { (clave, suyos) ->
+            renglones.any { r ->
+                (r.id to r.codigo) == clave && (!soloIdenticos || suyos.all { it.hora == r.hora }) && r.cantidad >= suyos.sumOf { it.cantidad }
+            }
+        }
+
+    /**
+     * Sin lo que ya recibió la caja de un conteo (auditoría 2, A5-03): sale cada renglón de [mandados] que sigue igual (su
+     * [Renglon.id], su código y su cantidad); uno que se volvió a contar mientras se mandaba se queda completo, porque su
+     * cantidad es lo que hay en total. Lo contado después también se queda. Sin un paso para deshacer.
+     */
+    fun sinLoContado(mandados: Collection<Renglon>): ListaLecturas {
+        if (mandados.isEmpty()) return this
+        val iguales = mandados.mapTo(HashSet()) { Triple(it.id, it.codigo, it.cantidad) }
+        return ListaLecturas(renglones.filterNot { Triple(it.id, it.codigo, it.cantidad) in iguales }, emptyList(), siguienteId, siguienteLlegada)
+    }
+
     /** El mismo código o el mismo producto del catálogo: como lo junta [sumar]. */
     private fun Renglon.mismoQue(otro: Renglon) = codigo == otro.codigo || (otro.clave != null && clave == otro.clave)
 

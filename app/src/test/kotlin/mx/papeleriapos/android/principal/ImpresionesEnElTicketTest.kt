@@ -92,15 +92,20 @@ class ImpresionesEnElTicketTest {
     }
 
     @Test
-    fun `cobrado y mandado las vacian`() {
+    fun `cobrado y mandado quitan las que salieron`() {
         val p = piso()
         p.ponerImpresiones(dos)
-        p.cobrado()
+        val salieron = Contenido.de(ListaLecturas(), dos)
+        p.cobrado(LoCobrado(mx.papeleriapos.android.caja.VentaCobradaDto(id = "v"), salieron))
         assertTrue(p.impresiones.value.vacio)
         p.ponerImpresiones(dos)
-        p.mandado("Enviado a Caja 2")
+        p.mandado("Enviado a Caja 2", salieron)
         assertTrue(p.impresiones.value.vacio)
         assertNull(almacen.impresiones)
+        // Una que se eligió mientras se cobraba (no salió) se queda.
+        p.ponerImpresiones(dos)
+        p.cobrado(LoCobrado(mx.papeleriapos.android.caja.VentaCobradaDto(id = "w"), Contenido(deControlPrint = listOf(2481))))
+        assertEquals(listOf("AAA"), p.impresiones.value.delModulo)
     }
 
     @Test
@@ -124,6 +129,7 @@ class ImpresionesEnElTicketTest {
         val ajustada = dos.ajustar(quitarDelModulo = listOf("aaa"), precios = listOf(mx.papeleriapos.android.impresiones.ImpresionDeControlPrintElegida(2481, 900)))
         assertEquals(listOf("cp:2481"), ajustada.lista.map { it.clave })
         assertEquals(900L, ajustada.totalCentavos)
-        assertEquals(LoQueLleva.de(emptyList(), dos), LoQueLleva.de(emptyList(), dos.ajustar(precios = listOf(mx.papeleriapos.android.impresiones.ImpresionDeControlPrintElegida(2481, 900)))))
+        // Con otro precio sigue siendo el mismo ticket (lo que lleva, no lo que cuesta).
+        assertTrue(Contenido.de(ListaLecturas(), dos).mismoQue(Contenido.de(ListaLecturas(), dos.ajustar(precios = listOf(mx.papeleriapos.android.impresiones.ImpresionDeControlPrintElegida(2481, 900))))))
     }
 }

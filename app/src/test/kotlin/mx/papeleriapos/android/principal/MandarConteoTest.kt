@@ -132,7 +132,7 @@ class MandarConteoTest {
         c.cargar()
         advanceUntilIdle()
         var llego: ConteoMandadoDto? = null
-        c.mandar(conteo(), catalogo) { llego = it }
+        c.mandar(conteo(), catalogo) { r, _ -> llego = r }
         advanceUntilIdle()
         val s = canal.mandadas.single()
         assertEquals("id-1", s.id)
@@ -152,12 +152,12 @@ class MandarConteoTest {
         c.cargar()
         advanceUntilIdle()
         var llego = false
-        c.mandar(conteo(), catalogo) { llego = true }
+        c.mandar(conteo(), catalogo) { _, _ -> llego = true }
         advanceUntilIdle()
         assertFalse(llego)
         assertEquals("No contestó la caja principal.", c.estado.value.error)
         canal.fallaAlMandar = null
-        c.mandar(conteo(), catalogo) { llego = true }
+        c.mandar(conteo(), catalogo) { _, _ -> llego = true }
         advanceUntilIdle()
         assertTrue(llego)
         assertEquals(canal.mandadas[0].id, canal.mandadas[1].id)
