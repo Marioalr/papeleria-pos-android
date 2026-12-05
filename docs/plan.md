@@ -257,6 +257,13 @@ actualiza desde la propia app, solo cuando el dueño lo pide, con los APK de Git
 una caja) y **manda lo contado a una caja** (nunca aplica existencias por sí solo; espera al POS). De «Red y privacidad» cambia una cosa: la app sale de la red de la tienda solo para actualizarse, a
 GitHub, por HTTPS y a petición; y suma el permiso de instalar su actualización.
 
+**Un ticket se cobra una sola vez** (auditoría 2 del POS, A5-01 a A5-03; [cambios](../CAMBIOS.md#0510)). Desde la 0.5.10,
+con el POS de Marioalr/papeleria-pos#325, el Id del ticket se guarda con él, y después de un cobro sin respuesta «Cobrar»
+pregunta antes de cobrar otra vez; si no se sabe, el ticket se queda «en duda» y no se cobra dos veces. Una venta que
+cancelaron en la caja no se vuelve a cobrar (POS de Marioalr/papeleria-pos#337). La 0.5.11 (#44, sin publicar) lo cierra
+también al volver a abrir la app: nada sale a cobrar ni a una caja sin quedar guardado antes en el celular, y un ticket ya
+cobrado se reconoce al abrirla. Nunca detiene la venta.
+
 **Lo que cambió de las decisiones de arriba con la 0.4.0:** «Red y privacidad» pasó a **solo la red de la tienda** (la
 app habla solo con la caja principal dada de alta, en direcciones privadas, sin estadísticas ni fotos), y «Datos de la
 tienda» sumó la copia del catálogo en el celular, sin usuarios, PIN ni clientes. De la decisión del POS solo cambia que el
