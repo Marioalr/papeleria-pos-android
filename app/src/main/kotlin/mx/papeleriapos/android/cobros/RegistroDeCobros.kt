@@ -30,7 +30,7 @@ data class CobroDelCelular(
     val folio: String,
     /** Cuándo se cobró (ms del reloj de pared del celular). */
     val hora: Long,
-    /** Lo que se cobró: en efectivo, ya redondeado al peso. */
+    /** Lo que se cobró: el total más el redondeo, que es cero desde el 2026-12-05 (antes, en efectivo, al peso). */
     val cobradoCentavos: Long,
     val totalCentavos: Long,
     val formas: List<FormaCobrada>,

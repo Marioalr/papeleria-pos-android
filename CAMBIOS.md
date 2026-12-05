@@ -4,6 +4,12 @@ Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más
 
 ## 0.5.11 (sin publicar)
 
+- **El efectivo se cobra exacto, como en la caja** (dueño, 2026-12-05: lo único que se redondea son las impresiones).
+  - «Cobrar» ya no redondea al peso: $159.50 se cobran $159.50 y el cambio lleva centavos. Mientras contesta la caja
+    principal enseña el total exacto de la copia; lo que se cobra lo dice su cotización.
+  - Con un POS anterior, que todavía cobra al peso, se cobra lo que diga y la hoja lo explica: «La caja principal todavía
+    lo cobra al peso (hay que actualizarla): el exacto es …». La app ya no tiene su espejo del redondeo.
+
 - **Sin espacio en el celular, tampoco se cobra dos veces** (auditoría 2, A5-01).
   - Si el celular no puede guardar que un cobro o un envío a una caja va a salir (almacenamiento lleno, un error de
     Android), no lo manda. Antes se mandaba igual y, si la app se cerraba, ya no quedaba en duda. La hoja dice «No se

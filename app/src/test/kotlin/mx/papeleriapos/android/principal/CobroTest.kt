@@ -33,14 +33,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/** Cobrar en el celular (docs/celular-como-caja.md del POS, paso 10): el redondeo, lo que viaja y lo que pasa cuando no se puede. */
+/** Cobrar en el celular (docs/celular-como-caja.md del POS, paso 10): el efectivo exacto, lo que viaja y lo que pasa cuando no se puede. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class CobroTest {
     private val cuaderno = Producto("7509990100019", "Cuaderno profesional cuadro chico 100 hojas", "Escolar", listOf(Escala(1, 4600)), 8.0)
     private val lapiz = Producto("7509990100026", "Lápiz HB No. 2", "Escolar", listOf(Escala(1, 550)), 140.0)
     private val catalogo = CatalogoDeProductos(listOf(cuaderno, lapiz))
 
-    /** Un cuaderno y un lápiz: $51.50, que en efectivo son $52. */
+    /** Un cuaderno y un lápiz: $51.50, también en efectivo (desde el 2026-12-05 se cobra exacto). */
     private fun ticket() = ListaLecturas()
         .sumar(cuaderno.clave, Simbologia.EAN_13, 1L, clave = cuaderno.clave)
         .sumar(lapiz.clave, Simbologia.EAN_13, 2L, clave = lapiz.clave)
@@ -51,6 +51,10 @@ class CobroTest {
 
     private class Canal(var cajas: List<CajaParaMandarDto>) : CanalDeCobrar {
         var total = 5150L
+
+        /** Un POS anterior al 2026-12-05, que todavía cobra el efectivo al peso ($51.50 → $52). */
+        var alPeso = false
+        private val efectivo: Long get() = if (alPeso) ((total + 50) / 100) * 100 else total
         var falla: NoSeMando? = null
         var fallaAlCobrar: NoSeMando? = null
         val cotizadas = ArrayList<SolicitudCotizar>()
@@ -61,7 +65,6 @@ class CobroTest {
         override suspend fun cotizar(solicitud: SolicitudCotizar): CotizacionDto {
             falla?.let { throw it }
             cotizadas.add(solicitud)
-            val efectivo = Efectivo.aCobrar(total)
             return CotizacionDto(renglones = solicitud.renglones.size, articulos = 2.0, totalCentavos = total, efectivoCentavos = efectivo, redondeoCentavos = efectivo - total)
         }
 
@@ -69,7 +72,6 @@ class CobroTest {
             cobradas.add(solicitud)
             fallaAlCobrar?.let { throw it }
             val c = solicitud.cobros.single()
-            val efectivo = Efectivo.aCobrar(total)
             return VentaCobradaDto(
                 id = solicitud.id, folio = "A-000001", cajaId = solicitud.caja.orEmpty(), caja = "Caja 1", cajero = "Encargado de prueba",
                 renglones = solicitud.renglones.size, articulos = 2.0, totalCentavos = total,
@@ -93,17 +95,22 @@ class CobroTest {
         return Cobrador(canal, this, { ultima }, { guardadas.add(it) }, IdsDeTicket { "id-${++n}" })
     }
 
-    // ---- El redondeo al peso, como el POS ----
+    // ---- El efectivo, exacto como en el POS ----
 
     @Test
-    fun `el efectivo se redondea al peso mas cercano, los 50 centavos hacia arriba, y nunca menos de un peso`() {
-        assertEquals(7000L, Efectivo.aCobrar(7049))
-        assertEquals(7100L, Efectivo.aCobrar(7050))
-        assertEquals(7000L, Efectivo.aCobrar(7000))
-        assertEquals(6000L, Efectivo.aCobrar(5950))
-        assertEquals("Algo de menos de 50 centavos se cobra a un peso", 100L, Efectivo.aCobrar(30))
-        assertEquals(100L, Efectivo.aCobrar(50))
-        assertEquals(0L, Efectivo.aCobrar(0))
+    fun `con un POS de antes que todavia cobra al peso, manda su cotizacion`() = runTest(hilo) {
+        val canal = Canal(listOf(caja1)).apply { alPeso = true }
+        val c = cobrador(canal)
+        c.abrir(ticket(), catalogo)
+        assertEquals("Mientras contesta, el total de la copia, exacto", 5150L, c.estado.value.aCobrar)
+        advanceUntilIdle()
+        val e = c.estado.value
+        assertEquals(5200L, e.aCobrar)
+        assertEquals(50L, e.redondeo)
+        assertTrue(e.puedeCobrar)
+        c.recibir(5_150)
+        assertEquals("Lo que pide ese POS manda: con el exacto faltan 50 centavos", 50L, c.estado.value.falta)
+        assertFalse(c.estado.value.puedeCobrar)
     }
 
     @Test
@@ -123,14 +130,15 @@ class CobroTest {
         c.abrir(ticket(), catalogo)
         var e = c.estado.value
         assertEquals("Mientras contesta, el de la copia", 5150L, e.total)
-        assertEquals(5200L, e.aCobrar)
+        assertEquals("En efectivo, exacto: sin redondeo al peso", 5150L, e.aCobrar)
         assertTrue(e.cargando)
         assertFalse("Sin la cotización no se cobra", e.puedeCobrar)
         advanceUntilIdle()
         e = c.estado.value
         assertEquals(5150L, e.cotizacion!!.totalCentavos)
         assertEquals("c1", e.cajaDelCobro!!.id)
-        assertEquals(50L, e.redondeo)
+        assertEquals(5150L, e.aCobrar)
+        assertEquals(0L, e.redondeo)
         assertEquals("Efectivo y exacto ya elegidos: casi siempre es tocar «Cobrar»", 0L, e.cambio)
         assertTrue(e.puedeCobrar)
         // Lo que se cotiza: los mismos renglones que se cobran, sin precios y sin cobros.
@@ -199,7 +207,7 @@ class CobroTest {
         c.abrir(ticket(), catalogo)
         advanceUntilIdle()
         c.recibir(10_000)
-        assertEquals(4800L, c.estado.value.cambio)
+        assertEquals("El cambio, con centavos", 4850L, c.estado.value.cambio)
         var cobrada: VentaCobradaDto? = null
         c.cobrar { cobrada = it }
         assertTrue(c.estado.value.cobrando)
@@ -210,7 +218,7 @@ class CobroTest {
         assertEquals("El exacto que se enseñó: si el del servicio es otro, no cobra", 5150L, s.totalVisto)
         assertNull("Sin sesión en el celular, cobra el cajero del turno", s.cajeroId)
         assertEquals(listOf(0 to 10_000L), s.cobros.map { it.forma to it.montoCentavos })
-        assertEquals(4800L, cobrada!!.cambioCentavos)
+        assertEquals(4850L, cobrada!!.cambioCentavos)
         assertEquals("A-000001", c.estado.value.cobrada!!.folio)
         assertEquals(listOf("c1"), guardadas)
         assertEquals("efectivo", Cobrador.comoPago(cobrada!!))
@@ -223,7 +231,7 @@ class CobroTest {
         c.abrir(ticket(), catalogo)
         advanceUntilIdle()
         c.recibir(5_000)
-        assertEquals(200L, c.estado.value.falta)
+        assertEquals(150L, c.estado.value.falta)
         assertFalse(c.estado.value.puedeCobrar)
         c.cobrar { }
         advanceUntilIdle()

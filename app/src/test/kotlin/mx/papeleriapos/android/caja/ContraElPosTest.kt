@@ -4,7 +4,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import mx.papeleriapos.android.principal.totalDe
 import mx.papeleriapos.android.principal.renglonesParaMandar
-import mx.papeleriapos.android.principal.Efectivo
 import mx.papeleriapos.android.principal.Cobrador
 import mx.papeleriapos.android.lista.ListaLecturas
 import java.util.UUID
@@ -130,7 +129,8 @@ class ContraElPosTest {
         val cotizacion = cliente.cotizar(direccion, alta.llave, celular, SolicitudCotizar(renglones))
         println("Cotización: total ${cotizacion.totalCentavos}, efectivo ${cotizacion.efectivoCentavos}, redondeo ${cotizacion.redondeoCentavos}; la copia dice $local")
         assertEquals("El total que enseña la app con su copia es el del servicio", cotizacion.totalCentavos, local)
-        assertEquals("El redondeo de la app es el del servicio", cotizacion.efectivoCentavos, Efectivo.aCobrar(local))
+        assertEquals("El efectivo va exacto, sin redondeo al peso (2026-12-05)", cotizacion.totalCentavos, cotizacion.efectivoCentavos)
+        assertEquals(0L, cotizacion.redondeoCentavos)
         assertEquals(listOf(false, true), cotizacion.lineas.map { it.articuloComun })
         assertEquals(4.0, cotizacion.articulos, 0.0)
 
@@ -229,7 +229,7 @@ class ContraElPosTest {
         val total = totalDe(ticket, productos)
         val venta = cliente.cobrar(
             direccion, alta.llave, celular,
-            SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, Efectivo.aCobrar(total))), caja = conTurno[0].id, totalVisto = total, imprimir = false),
+            SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, total)), caja = conTurno[0].id, totalVisto = total, imprimir = false),
         )
         val despues = cliente.estadoDelCobro(direccion, alta.llave, celular, id)
         println("Ya cobrado: cobrado ${despues.cobrado}, folio ${despues.venta?.folio}, ticket ${despues.venta?.impresion}")
@@ -240,7 +240,7 @@ class ContraElPosTest {
         assertEquals("Sin pedirlo, su ticket no ha salido", "no-pedida", v.impresion?.estado)
         // Preguntar no cobró otra: el cobro repetido sigue contestando la misma.
         assertEquals(venta.folio, cliente.cobrar(direccion, alta.llave, celular,
-            SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, Efectivo.aCobrar(total))), caja = conTurno[0].id, totalVisto = total)).folio)
+            SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, total)), caja = conTurno[0].id, totalVisto = total)).folio)
     }
 
     /**
@@ -267,7 +267,7 @@ class ContraElPosTest {
         val ticket = ListaLecturas().agregarDelCatalogo(producto.clave, 1L, cantidad = 2)
         val total = totalDe(ticket, productos)
         val id = UUID.randomUUID().toString()
-        val solicitud = SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, Efectivo.aCobrar(total))), caja = caja!!.id, totalVisto = total, imprimir = false)
+        val solicitud = SolicitudCobrar(id, renglonesParaMandar(ticket, productos), listOf(CobroPedido(0, total)), caja = caja!!.id, totalVisto = total, imprimir = false)
         val venta = cliente.cobrar(direccion, alta.llave, celular, solicitud)
         assertFalse(venta.cancelada)
         try {

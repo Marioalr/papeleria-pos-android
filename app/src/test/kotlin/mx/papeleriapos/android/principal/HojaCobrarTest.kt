@@ -41,10 +41,10 @@ class HojaCobrarTest {
     private val caja1 = CajaParaMandarDto("c1", "Caja 1", "A", recibe = true, turnoAbierto = true)
     private val caja2 = CajaParaMandarDto("c2", "Caja 2", "B", turnoAbierto = true)
 
-    /** $159.50 exactos: $160 en efectivo. */
+    /** $159.50, también en efectivo (exacto desde el 2026-12-05). */
     private val listo = EstadoCobro(
         totalLocal = 15_950, articulos = 8,
-        cotizacion = CotizacionDto(totalCentavos = 15_950, efectivoCentavos = 16_000, redondeoCentavos = 50),
+        cotizacion = CotizacionDto(totalCentavos = 15_950, efectivoCentavos = 15_950),
         cajas = listOf(caja1), elegida = "c1",
     )
 
@@ -73,16 +73,26 @@ class HojaCobrarTest {
     }
 
     @Test
-    fun `efectivo y exacto ya vienen elegidos y el total va redondeado al peso`() {
+    fun `efectivo y exacto ya vienen elegidos y el total va exacto, sin redondeo`() {
         abrir()
-        compose.onNodeWithTag("cobro-total").assertTextEquals("\$160.00")
-        compose.onNodeWithTag("cobro-detalle").assertTextEquals("Redondeado al peso, como en la caja: el exacto es \$159.50")
+        compose.onNodeWithTag("cobro-total").assertTextEquals("\$159.50")
+        compose.onNodeWithTag("cobro-detalle").assertDoesNotExist()
         compose.onNodeWithTag("cobro-cambio", useUnmergedTree = true).assertTextEquals("\$0.00")
         compose.onNodeWithTag("cobro-caja").assertTextEquals("Entra al turno de la Caja 1: el efectivo va a su cajón.")
         pasarElRebote()
-        compose.onNodeWithTag("cobrar-ahora").assertIsEnabled().assertTextEquals("Cobrar \$160.00")
+        compose.onNodeWithTag("cobrar-ahora").assertIsEnabled().assertTextEquals("Cobrar \$159.50")
         compose.onNodeWithTag("cobrar-ahora").performClick()
         assertEquals(1, cobros)
+    }
+
+    @Test
+    fun `con un POS de antes que cobra al peso se cobra lo que dice y se ensena el exacto`() {
+        abrir(listo.copy(cotizacion = CotizacionDto(totalCentavos = 15_950, efectivoCentavos = 16_000, redondeoCentavos = 50)))
+        compose.onNodeWithTag("cobro-total").assertTextEquals("\$160.00")
+        compose.onNodeWithTag("cobro-detalle")
+            .assertTextEquals("La caja principal todavía lo cobra al peso (hay que actualizarla): el exacto es \$159.50")
+        pasarElRebote()
+        compose.onNodeWithTag("cobrar-ahora").assertIsEnabled().assertTextEquals("Cobrar \$160.00")
     }
 
     @Test
@@ -97,10 +107,10 @@ class HojaCobrarTest {
     @Test
     fun `con el billete que entrego sale el cambio, y con otro monto se teclea`() {
         abrir()
-        // Los tres billetes que siguen a $160.
+        // Los tres billetes que siguen a $159.50.
         for (b in listOf("200", "500", "1000")) compose.onNodeWithTag("recibido-$b").assertIsDisplayed()
         compose.onNodeWithTag("recibido-500").performClick()
-        compose.onNodeWithTag("cobro-cambio", useUnmergedTree = true).assertTextEquals("\$340.00")
+        compose.onNodeWithTag("cobro-cambio", useUnmergedTree = true).assertTextEquals("\$340.50")
         // Otro monto: el teclado, en la misma hoja.
         compose.onNodeWithTag("recibido-otro").performClick()
         for (t in listOf("tecla-1", "tecla-7", "tecla-0")) compose.onNodeWithTag(t).performClick()
@@ -108,13 +118,13 @@ class HojaCobrarTest {
         compose.onNodeWithTag("cobrar-ahora").assertIsNotEnabled()
         compose.onNodeWithTag("recibido-listo").performClick()
         assertEquals(17_000L, estado.recibidoCentavos)
-        compose.onNodeWithTag("cobro-cambio", useUnmergedTree = true).assertTextEquals("\$10.00")
+        compose.onNodeWithTag("cobro-cambio", useUnmergedTree = true).assertTextEquals("\$10.50")
         compose.onNodeWithTag("recibido-otro").assertTextEquals("\$170.00")
         // De menos: dice cuánto falta y no deja cobrar.
         compose.onNodeWithTag("recibido-otro").performClick()
         for (t in listOf("tecla-1", "tecla-0", "tecla-0")) compose.onNodeWithTag(t).performClick()
         compose.onNodeWithTag("recibido-listo").performClick()
-        compose.onNodeWithTag("cobro-cambio", useUnmergedTree = true).assertTextEquals("\$60.00")
+        compose.onNodeWithTag("cobro-cambio", useUnmergedTree = true).assertTextEquals("\$59.50")
         compose.onNodeWithTag("cobrar-ahora").assertIsNotEnabled()
         // Y de vuelta a exacto.
         compose.onNodeWithTag("recibido-exacto").performClick()
@@ -164,15 +174,15 @@ class HojaCobrarTest {
     @Test
     fun `cobrado ensena el cambio en grande, el folio y donde dejar el efectivo`() {
         val venta = VentaCobradaDto(
-            id = "t1", folio = "A-000124", caja = "Caja 1", articulos = 8.0, totalCentavos = 15_950, redondeoCentavos = 50,
-            cobradoCentavos = 16_000, recibidoCentavos = 50_000, cambioCentavos = 34_000,
-            cobros = listOf(CobroHechoDto(0, 16_000, 50_000, 34_000)),
+            id = "t1", folio = "A-000124", caja = "Caja 1", articulos = 8.0, totalCentavos = 15_950,
+            cobradoCentavos = 15_950, recibidoCentavos = 50_000, cambioCentavos = 34_050,
+            cobros = listOf(CobroHechoDto(0, 15_950, 50_000, 34_050)),
         )
         var cerrada = 0
         compose.mainClock.autoAdvance = false
         compose.setContent { TemaEscaner(oscuro = false) { HojaCobrado(venta) { cerrada++ } } }
-        compose.onNodeWithTag("cobrado-cambio").assertTextEquals("\$340.00")
-        compose.onNodeWithTag("cobrado-detalle").assertTextEquals("\$160.00 · 8 art. · efectivo")
+        compose.onNodeWithTag("cobrado-cambio").assertTextEquals("\$340.50")
+        compose.onNodeWithTag("cobrado-detalle").assertTextEquals("\$159.50 · 8 art. · efectivo")
         compose.onNodeWithTag("cobrado-folio").assertTextEquals("Folio A-000124 · Caja 1")
         // «Siguiente cliente» sale donde estaba «Cobrar»: no acepta el toque de rebote.
         compose.onNodeWithTag("siguiente-cliente").assertIsNotEnabled()
