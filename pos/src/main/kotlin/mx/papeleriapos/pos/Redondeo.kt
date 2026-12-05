@@ -44,9 +44,6 @@ object Redondeo {
             dividir(BigInteger.valueOf(a).multiply(BigInteger.valueOf(b)), BigInteger.valueOf(denominador))
         }
 
-    /** Al peso más cercano: $37.49 → $37, $37.50 → $38 (fase 3, el cobro en efectivo). */
-    fun alPeso(centavos: Long): Long = dividir(centavos, 100) * 100
-
     /** ⌊√(2⁶³ − 1)⌋: dos números que no pasan de esto, en valor absoluto, se multiplican sin salirse de un `Long`. */
     private const val RAIZ_DEL_MAXIMO = 3_037_000_499L
 
