@@ -3,10 +3,11 @@
 La app Android de [Papelería POS](https://github.com/Marioalr/papeleria-pos): con la cámara del celular, el personal
 escanea lo que hoy pasa por el lector de la caja (contar, recibir mercancía, consultar precios y, después, vender).
 
-> **El alcance de este repo: lo máximo en un Pixel 8 Pro.** Todavía no hay app Android del POS: el POS va primero
-> (su plan). Mientras llega su fase de Android, aquí se exprime el escáner en un solo celular, el Pixel 8 Pro del dueño
-> (Android 17, Tensor G3), y se mide todo. Con eso se decide después cómo se une al POS, con qué motor y umbrales, y qué
-> necesitan los celulares del personal (decisión del dueño, 2026-10-09).
+> **El alcance de este repo: lo máximo en un Pixel 8 Pro.** Al empezar no había app Android del POS: el POS iba primero
+> (su plan). Mientras llegaba su fase de Android, aquí se exprimió el escáner en un solo celular, el Pixel 8 Pro del dueño
+> (Android 17, Tensor G3), y se midió todo, para decidir cómo se une al POS, con qué motor y umbrales, y qué necesitan los
+> celulares del personal (decisión del dueño, 2026-10-09). **Desde el 2026-11-03 la app se conecta al POS** (abajo), y
+> desde la 0.4.0 ya lo hace ([cambios](../CAMBIOS.md)).
 >
 > **Desde el 2026-10-11, la meta es medir la lectura** ([entrega 8](#entrega-8-medir-la-lectura)): qué lee bien este
 > celular, a qué distancia y a qué ritmo, sin una sola lectura falsa. Con eso se decide si el celular basta para contar
@@ -29,7 +30,7 @@ escanea lo que hoy pasa por el lector de la caja (contar, recibir mercancía, co
 | Guía para moverse | Un localizador propio sobre la imagen en gris dice dónde está el código, su tamaño, si está borroso y la luz, aunque todavía no se pueda leer ([diseño](escaner.md#localizador)) |
 | Simbologías | Solo EAN-13 (incluidos los internos del POS, que empiezan con 2), UPC-A, UPC-E, EAN-8, ITF (los GTIN-14), Code 128 (las claves con letras, que el POS imprimirá en etiquetas) y QR (el folio del ticket). Menos formatos activos, menos lecturas falsas y más velocidad; las de verificación débil (Code 39, Codabar) no se leen |
 | Exactitud | Una lectura falsa es peor que una lenta: la meta es **0 falsas**. En 1D se acepta solo con 2 lecturas iguales seguidas y con su dígito verificador, nunca de un solo cuadro para ganar velocidad; un código del catálogo con el verificador mal no se lee, y no se «corrige» |
-| Red y privacidad | Solo la red de la tienda (desde la 0.4.0): la app habla únicamente con la caja principal en que se dio de alta, en una dirección privada, con HTTP como la caja de Windows. No manda cuadros, fotos ni códigos a ningún otro lado, sin estadísticas, telemetría ni anuncios. Permisos: cámara, vibración, Internet y la huella (para entrar), y nada más (cada APK lo revisa al armarse). Lo medido se guarda en el celular y se exporta a mano; fotos, nunca por omisión |
+| Red y privacidad | Solo la red de la tienda (desde la 0.4.0): la app habla únicamente con la caja principal de la sucursal en uso, en la que se dio de alta (desde la 0.5.5 puede estar enlazada a dos sucursales, cada una con su caja principal), en una dirección privada, con HTTP como la caja de Windows (`caja/RedLocal.kt`). Fuera de la tienda sale solo para actualizarse, a GitHub, por HTTPS y a petición del dueño (desde la 0.5.0, `actualizar/ClienteGithub.kt`). No manda cuadros, fotos ni códigos a ningún otro lado, sin estadísticas, telemetría ni anuncios. Permisos: cámara, vibración, Internet, la huella (para entrar) e instalar su propia actualización, y nada más (cada APK lo revisa al armarse, `VerificarPermisos` en `app/build.gradle.kts`). Lo medido se guarda en el celular y se exporta a mano; fotos, nunca por omisión |
 | Datos de la tienda | No entran al repositorio, ni a commits ni a PRs: los ejemplos y las pruebas usan códigos ficticios (EAN-13 válidos que empiezan con 750999). La copia del catálogo de la tienda vive en el celular (desde la 0.4.0) sin usuarios, PIN ni clientes, que ni siquiera se leen del paquete; para medir el escáner con los códigos reales, el dueño los exporta a un archivo fuera del repo y la app lo carga. Con eleventa nada se conecta |
 | Distribución | APK firmado que se instala a mano, con cable o desde la versión de GitHub; no va a Play Store. La llave (generada el 2026-10-09) vive fuera del repo y en GitHub como secretos; si se pierde, hay que desinstalar la app (y sus datos) para instalar la nueva |
 | Idioma | Todo en español: documentos, código, commits y PRs, como en el POS |
@@ -220,15 +221,18 @@ que habla con el servicio de la caja principal, con su misma API (decisión del 
 existe para la caja de Windows (no habrá «celulares» aparte en el POS), y **lleva la copia del catálogo de esa caja**
 (el precio sale al instante y sin red); la app descarta de la copia los usuarios con el hash de su PIN y los clientes. La
 secuencia exacta de la API está en el
-[documento del POS](https://github.com/Marioalr/papeleria-pos/blob/celular/como-caja/docs/celular-como-caja.md), que manda
+[documento del POS](https://github.com/Marioalr/papeleria-pos/blob/main/docs/celular-como-caja.md), que manda
 sobre la propuesta. La red: solo la caja principal de la tienda, en una dirección privada. El escáner sigue en su módulo,
 sin cambios.
 
 Lo que hace la app: armar tickets en el piso y mandarlos a una caja (la preventa), revisar precios (el verificador, F9),
-contar inventario y agregar al ticket las impresiones por cobrar (las que mide el POS y las de Control Print). Lo demás de
+contar inventario y agregar al ticket las impresiones por cobrar (las que mide el POS y las de Control Print, que se desinstaló
+el 2026-11-30). Lo demás de
 cada modo va en un solo botón, abajo a la derecha, que se usa con un toque o pulsando y deslizando (decisión del dueño,
 2026-11-03). La interfaz, sus pantallas y lo que le pide al POS están en la [propuesta](propuesta-interfaz.md), con un
-[prototipo navegable](propuesta-interfaz/prototipo.html). **Estado:** propuesta, para aprobar.
+[prototipo navegable](propuesta-interfaz/prototipo.html). **Estado:** ~~propuesta, para aprobar~~ entregada por partes, de la
+0.4.0 en adelante ([cambios](../CAMBIOS.md)); el dueño decidió el alta como caja el 2026-11-08 y aprobó la 0.5 el 2026-11-22
+(abajo), que cambió la pantalla principal.
 
 **Quién tiene la app** (dueño, 2026-11-03): en la primera versión, solo personas de alta confianza, como el dueño, cada
 quien en su celular; a futuro, quizá un celular de la tienda con solo Precio y Conteo. Lo propuesto, por aprobar: entrar
@@ -252,6 +256,13 @@ actualiza desde la propia app, solo cuando el dueño lo pide, con los APK de Git
 ([prototipo](propuesta-interfaz/prototipo-0.5.html), [cambios](../CAMBIOS.md#050-sin-publicar)). **El celular cobra** (0.5.1, con el paso 10 del documento del POS, rama `celular/cobrar`: el cobro entra al turno abierto de
 una caja) y **manda lo contado a una caja** (nunca aplica existencias por sí solo; espera al POS). De «Red y privacidad» cambia una cosa: la app sale de la red de la tienda solo para actualizarse, a
 GitHub, por HTTPS y a petición; y suma el permiso de instalar su actualización.
+
+**Un ticket se cobra una sola vez** (auditoría 2 del POS, A5-01 a A5-03; [cambios](../CAMBIOS.md#0510)). Desde la 0.5.10,
+con el POS de Marioalr/papeleria-pos#325, el Id del ticket se guarda con él, y después de un cobro sin respuesta «Cobrar»
+pregunta antes de cobrar otra vez; si no se sabe, el ticket se queda «en duda» y no se cobra dos veces. Una venta que
+cancelaron en la caja no se vuelve a cobrar (POS de Marioalr/papeleria-pos#337). La 0.5.11 (#44, sin publicar) lo cierra
+también al volver a abrir la app: nada sale a cobrar ni a una caja sin quedar guardado antes en el celular, y un ticket ya
+cobrado se reconoce al abrirla. Nunca detiene la venta.
 
 **Lo que cambió de las decisiones de arriba con la 0.4.0:** «Red y privacidad» pasó a **solo la red de la tienda** (la
 app habla solo con la caja principal dada de alta, en direcciones privadas, sin estadísticas ni fotos), y «Datos de la
