@@ -6,18 +6,10 @@ import org.junit.Test
 import java.math.BigInteger
 
 /**
- * De RedondeoTests.cs del POS, la prueba de `Redondeo.AlPeso` (las demás son del cobro en efectivo de la venta). Luego lo
- * de [Redondeo.dividir] que allá da el `Int128`: los medios, los signos y los números que no caben en un `Long`.
+ * Lo de [Redondeo.dividir] que en el POS da el `Int128`: los medios, los signos y los números que no caben en un `Long`. (El
+ * redondeo al peso del efectivo ya no está: desde el 2026-12-05 el POS cobra exacto.)
  */
 class RedondeoTest {
-    @Test
-    fun `al peso mas cercano los 50 centavos suben`() {
-        val casos = listOf(3749L to 3700L, 3750L to 3800L, 3700L to 3700L, 49L to 0L, 50L to 100L)
-        for ((centavos, redondeado) in casos) {
-            assertEquals("$centavos", redondeado, Redondeo.alPeso(centavos))
-        }
-    }
-
     @Test
     fun `los medios se alejan de cero con cualquier signo`() {
         assertEquals(2L, Redondeo.dividir(3, 2))
@@ -29,8 +21,8 @@ class RedondeoTest {
         assertEquals(-1L, Redondeo.dividir(-2, 3))
         assertEquals(1L, Redondeo.dividir(1499, 1000))
         assertEquals(2L, Redondeo.dividir(1500, 1000))
-        assertEquals(-37L, Redondeo.alPeso(-3749) / 100)
-        assertEquals(-3800L, Redondeo.alPeso(-3750))
+        assertEquals(-37L, Redondeo.dividir(-3749, 100))
+        assertEquals(-38L, Redondeo.dividir(-3750, 100))
     }
 
     @Test

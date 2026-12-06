@@ -121,7 +121,7 @@ class UnSoloCobroTest {
 
         fun venta(id: String, yaCobrada: Boolean): VentaCobradaDto {
             val total = total(ventas.getValue(id).renglones)
-            val efectivo = Efectivo.aCobrar(total)
+            val efectivo = total
             return VentaCobradaDto(
                 id = id, folio = "${ventas.keys.indexOf(id) + 1}", caja = "Caja 1", totalCentavos = total, cobradoCentavos = efectivo,
                 recibidoCentavos = efectivo, yaCobrada = yaCobrada, cobros = listOf(CobroHechoDto(0, efectivo, efectivo, 0)),
@@ -136,7 +136,7 @@ class UnSoloCobroTest {
 
         override suspend fun cotizar(solicitud: SolicitudCotizar): CotizacionDto {
             val total = total(solicitud.renglones)
-            return CotizacionDto(totalCentavos = total, efectivoCentavos = Efectivo.aCobrar(total))
+            return CotizacionDto(totalCentavos = total, efectivoCentavos = total)
         }
 
         override suspend fun cobrar(solicitud: SolicitudCobrar): VentaCobradaDto {

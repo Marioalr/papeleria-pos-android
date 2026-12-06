@@ -53,8 +53,8 @@ class CobroConImpresionesTest {
             fallasAlCotizar.removeFirstOrNull()?.let { throw it }
             val imp = (if (solicitud.impresiones?.isNotEmpty() == true) 2400L else 0L) + solicitud.impresionesControlPrint.orEmpty().sumOf { it.precioCentavos }
             val total = 550L + imp
-            // El POS redondea solo lo demás: las impresiones van exactas.
-            return CotizacionDto(totalCentavos = total, efectivoCentavos = Efectivo.aCobrar(550L) + imp, impresionesCentavos = imp)
+            // El POS cobra el efectivo exacto (2026-12-05), con las impresiones.
+            return CotizacionDto(totalCentavos = total, efectivoCentavos = total, impresionesCentavos = imp)
         }
 
         override suspend fun cobrar(solicitud: SolicitudCobrar): VentaCobradaDto {
@@ -83,7 +83,7 @@ class CobroConImpresionesTest {
         assertEquals(listOf("AAA"), cotizada.impresiones)
         assertEquals(listOf(ImpresionDeControlPrintElegida(2481, 800)), cotizada.impresionesControlPrint)
         assertTrue("Con el Id, F2 las marca en el ticket de este celular", !cotizada.id.isNullOrBlank())
-        assertEquals(600L + 3200L, c.estado.value.efectivo)
+        assertEquals(550L + 3200L, c.estado.value.efectivo)
         c.cobrar { }
         advanceUntilIdle()
         val cobrada = canal.cobradas.single()

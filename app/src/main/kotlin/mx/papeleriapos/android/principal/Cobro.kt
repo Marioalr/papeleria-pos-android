@@ -50,13 +50,11 @@ enum class FormaDePago(val numero: Int, val nombre: String) {
 }
 
 /**
- * El redondeo al peso del efectivo, el del POS (`Venta.Efectivo` y `Redondeo.AlPeso`), para enseñar lo que se va a cobrar
- * antes de que conteste la cotización: al peso más cercano, los 50 centavos hacia arriba ($70.49 → $70; $70.50 → $71), y
- * nunca menos de $1. Tarjeta y transferencia van exactas.
+ * El efectivo se cobra exacto, como en el POS desde el 2026-12-05 (`Venta.Efectivo`; el dueño: lo único que se redondea son las
+ * impresiones, y eso ya viene en su precio). La app ya no tiene su espejo del redondeo al peso: mientras no contesta la
+ * cotización enseña el total de la copia, y lo que se cobra lo dice la cotización del servicio ([EstadoCobro.efectivo]).
  */
 object Efectivo {
-    fun aCobrar(exactoCentavos: Long): Long = if (exactoCentavos <= 0) 0 else maxOf(100L, ((exactoCentavos + 50) / 100) * 100)
-
     private val BILLETES = listOf(2_000L, 5_000L, 10_000L, 20_000L, 50_000L, 100_000L)
 
     /** Con qué billete pagaría: los tres que siguen a lo que se cobra ($159 → $200, $500 y $1,000). */
@@ -124,12 +122,17 @@ data class EstadoCobro(
     /** Lo que viaja en `imprimir`: la casilla, salvo que esa caja diga que no puede. */
     val pideTicket: Boolean get() = imprimir && impresionPosible?.puede != false
 
-    /** El total exacto: el de tarjeta y transferencia. */
+    /** El total exacto. */
     val total: Long get() = cotizacion?.totalCentavos ?: totalLocal
 
-    /** Lo que se cobra si todo es en efectivo, ya redondeado al peso. */
-    val efectivo: Long get() = cotizacion?.efectivoCentavos ?: Efectivo.aCobrar(total)
+    /**
+     * Lo que se cobra si todo es en efectivo: lo que diga la cotización (la del servicio manda) y, mientras no contesta, el total.
+     * Un POS de hoy contesta el mismo total; uno anterior al 2026-12-05, todavía al peso ([redondeo]).
+     */
+    val efectivo: Long get() = cotizacion?.efectivoCentavos ?: total
     val aCobrar: Long get() = if (forma == FormaDePago.EFECTIVO) efectivo else total
+
+    /** Lo que el POS le suma (+) o quita (−) al efectivo: cero, salvo con un POS anterior al 2026-12-05, que lo redondea al peso. */
     val redondeo: Long get() = if (forma == FormaDePago.EFECTIVO) efectivo - total else 0
     val recibido: Long get() = recibidoCentavos ?: efectivo
     val cambio: Long get() = if (forma == FormaDePago.EFECTIVO) (recibido - efectivo).coerceAtLeast(0) else 0

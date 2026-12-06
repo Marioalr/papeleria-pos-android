@@ -134,7 +134,7 @@ fun HojaCobrar(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
         ) {
-            // El total: en efectivo, ya redondeado al peso, que es lo que se le dice al cliente.
+            // El total: lo que se cobra, que es lo que se le dice al cliente. En efectivo, exacto, como en la caja.
             Column {
                 Text(
                     pesos(estado.aCobrar),
@@ -146,7 +146,8 @@ fun HojaCobrar(
                 )
                 val detalle = when {
                     estado.cotizacion == null && estado.error == null -> "Confirmando el total con la caja principal…"
-                    estado.redondeo != 0L -> "Redondeado al peso, como en la caja: el exacto es ${pesos(estado.total)}"
+                    // Un POS anterior al 2026-12-05 todavía cobra el efectivo al peso: su cotización manda, y se dice el exacto.
+                    estado.redondeo != 0L -> "La caja principal todavía lo cobra al peso (hay que actualizarla): el exacto es ${pesos(estado.total)}"
                     else -> null
                 }
                 if (detalle != null) {

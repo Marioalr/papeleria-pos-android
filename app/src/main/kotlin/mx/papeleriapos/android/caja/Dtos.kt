@@ -324,7 +324,10 @@ data class PagoCotizadoDto(
     val cambioCentavos: Long = 0,
 )
 
-/** [totalCentavos] es el exacto (el de tarjeta y transferencia); [efectivoCentavos], lo que se cobra si todo es en efectivo. */
+/**
+ * [totalCentavos] es el exacto; [efectivoCentavos], lo que se cobra si todo es en efectivo: el mismo exacto desde el 2026-12-05
+ * (un POS anterior lo redondea al peso, y [redondeoCentavos] dice la diferencia).
+ */
 @Serializable
 data class CotizacionDto(
     val lineas: List<LineaCotizadaDto> = emptyList(),

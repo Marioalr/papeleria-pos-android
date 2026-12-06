@@ -464,8 +464,8 @@ Modifier
   precio en grande, la promoción de hoy, **el mayoreo** («Desde 12: $41.00 c/u») y la existencia («Queda 1» en ámbar
   cuando queda poco; en el celular de la tienda no sale, y lo que se está contando dice «Existencia oculta · Ya
   terminé», [a ciegas](#a-ciegas); TalkBack agrega qué se cuenta). El precio es el de lo escaneado: el código de la caja
-  de 12 da el de la caja y, al lado, el de cada pieza. Sin redondeo: el redondeo al peso solo se aplica al cobrar en
-  efectivo.
+  de 12 da el de la caja y, al lado, el de cada pieza. Sin redondeo, como al cobrar (desde el 2026-12-05 el efectivo
+  también va exacto).
 - **El mayoreo** no lo enseña todavía el F9 de la caja, aunque su propuesta lo pide; en el piso es lo primero que se
   pregunta después del precio («¿y si llevo 12?»).
 - **↑ «Enseñar al cliente»** pone el nombre y el precio a pantalla completa, para voltear el celular: el producto que

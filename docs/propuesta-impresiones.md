@@ -57,7 +57,7 @@ las agrega con F2. Con esto, se eligen en el celular como en F2 y viajan en su t
 - Un renglón **«Impresiones · 2 trabajos · $14.00»**, con las miniaturas chicas, arriba de los productos.
 - **Tocarlo** abre la hoja con esas ya elegidas: se quita una tocándola otra vez.
 - **Deslizarlo a la izquierda** las quita todas, con «Deshacer», como un producto.
-- El total del ticket las suma. Al cobrar en efectivo **no se redondean**: el POS redondea solo lo demás.
+- El total del ticket las suma. En efectivo se cobra exacto, con ellas (desde el 2026-12-05 el POS ya no redondea al peso).
 - **Cobrar y «Mandar a una caja»** las llevan. Si al cobrar alguna ya se cobró en otra caja (o cambió su precio en Control
   Print), el cobro lo dice con el mensaje del POS, la quita del ticket (o pone el precio de ahora) y se vuelve a cobrar.
 - **Sin red, el QR no las lleva:** «Las impresiones no van en el QR: agrégalas en la caja con F2».
