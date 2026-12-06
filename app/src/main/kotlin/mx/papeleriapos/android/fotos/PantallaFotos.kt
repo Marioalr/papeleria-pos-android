@@ -12,6 +12,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,7 +41,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -46,6 +53,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -58,7 +68,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -77,7 +90,29 @@ import java.text.Normalizer
  * copia (de fábrica, los que no tienen foto), se busca por nombre o por código, y en cada uno se toma la foto con la cámara
  * del celular o se elige de las que ya tiene. Lo último que se escaneó en la venta sale arriba: se escanea el producto, se
  * abre esta pantalla y ahí está.
+ *
+ * Desde la 0.5.12 (docs/propuesta-fotos-escanear.md) se escanea aquí mismo: arriba va el visor de su propio escáner
+ * ([FotosViewModel]) y el código leído abre la ficha de su producto, sin pasar por la venta.
  */
+
+/**
+ * El escáner de Fotos, para la pantalla: lo leído ([FotosViewModel.lectura]), avisar que se cerró la ficha que abrió un
+ * código ([FotosViewModel.fichaCerrada]) y el visor (con su ciclo de vida propio: se apaga al abrir la ficha).
+ */
+class EscaneoEnFotos(
+    val lectura: StateFlow<LecturaEnFotos?>,
+    val alCerrarFicha: (String) -> Unit,
+    val visor: @Composable (Modifier) -> Unit,
+)
+
+/** El visor ocupa hasta esta parte del alto; con la letra grande cede antes de dejar a la lista sin lugar. */
+private const val PARTE_DEL_VISOR = 0.4f
+
+/** Lo menos que le queda a la lista (con la búsqueda y la casilla), en dp a la letra normal; crece con la letra. */
+private val MINIMO_LISTA = 280.dp
+
+/** Más chico que esto el visor no sirve para apuntar: mejor la lista sola. */
+private val MINIMO_VISOR = 120.dp
 
 /** Cómo se deja lista una imagen para mandarla; las pruebas ponen la suya. */
 fun interface PreparadorDeFoto {
@@ -90,9 +125,14 @@ internal fun sinAcentos(texto: String): String =
 
 /**
  * Los productos de [copia] que se enseñan: con [texto], los que traen todos sus pedazos en el nombre o tienen ese código;
- * con [soloSinFoto], solo los que no tienen foto. [ultimo] (la variante de lo último escaneado) va primero si está.
+ * con [soloSinFoto], solo los que no tienen foto. [ultimo] (la variante de lo último escaneado) va primero si está. Con
+ * [soloIds] (las variantes de un código de varios productos, en minúsculas), solo esas.
  */
-internal fun productosParaFotos(copia: Copia, texto: String, soloSinFoto: Boolean, ultimo: String?): List<ProductoVentaDto> {
+internal fun productosParaFotos(copia: Copia, texto: String, soloSinFoto: Boolean, ultimo: String?, soloIds: Set<String>? = null): List<ProductoVentaDto> {
+    // «De varios» (un código de varios productos): solo esos, tengan foto o no y sin mirar lo escrito.
+    if (soloIds != null) {
+        return copia.productos.filter { it.varianteId.lowercase() in soloIds }.sortedBy { sinAcentos(it.descripcion) }
+    }
     val pedazos = sinAcentos(texto.trim()).split(' ').filter { it.isNotEmpty() }
     val deEseCodigo = if (pedazos.size == 1) copia.codigos.filter { it.codigo.equals(texto.trim(), ignoreCase = true) }.map { it.varianteId.lowercase() }.toSet() else emptySet()
     val lista = copia.productos.filter { p ->
@@ -107,7 +147,9 @@ internal fun productosParaFotos(copia: Copia, texto: String, soloSinFoto: Boolea
 /**
  * @param copia La copia del catálogo; null: el celular no está dado de alta (o todavía se lee).
  * @param ultimo La variante de lo último que se escaneó en la venta, si hay: sale arriba.
+ * @param escaneo El escáner de arriba; null, sin visor (las pruebas de la lista).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PantallaFotos(
     copia: Copia?,
@@ -115,6 +157,7 @@ fun PantallaFotos(
     fotos: Fotos,
     modifier: Modifier = Modifier,
     preparador: PreparadorDeFoto? = null,
+    escaneo: EscaneoEnFotos? = null,
 ) {
     if (copia == null) {
         Column(modifier.fillMaxSize().padding(16.dp).testTag("pantalla-fotos")) {
@@ -126,74 +169,157 @@ fun PantallaFotos(
     var texto by rememberSaveable { mutableStateOf("") }
     var soloSinFoto by rememberSaveable { mutableStateOf(true) }
     var elegido by rememberSaveable { mutableStateOf<String?>(null) }
+    // El código que abrió la ficha de ahora (null si se abrió desde la lista): al cerrarla no se vuelve a abrir sola.
+    var abiertaPor by rememberSaveable { mutableStateOf<String?>(null) }
+    // Lo que dejó la última lectura: el aviso de «no está» o la lista de un código de varios productos.
+    var aviso by rememberSaveable { mutableStateOf<String?>(null) }
+    var varios by remember { mutableStateOf<DestinoDeLectura.Varios?>(null) }
+    var atendida by rememberSaveable { mutableIntStateOf(0) }
+    val lectura = escaneo?.lectura?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(lectura?.numero) {
+        val l = lectura ?: return@LaunchedEffect
+        if (l.numero <= atendida) return@LaunchedEffect
+        atendida = l.numero
+        when (val d = l.destino) {
+            is DestinoDeLectura.Ficha -> {
+                aviso = null
+                varios = null
+                abiertaPor = d.codigo
+                elegido = d.varianteId
+            }
+            is DestinoDeLectura.Varios -> {
+                aviso = null
+                texto = ""
+                varios = d
+            }
+            is DestinoDeLectura.NoEsta -> {
+                varios = null
+                aviso = "${d.codigo} no está en la copia del catálogo."
+            }
+        }
+    }
     val producto = elegido?.let { id -> copia.productos.firstOrNull { it.varianteId.equals(id, ignoreCase = true) } }
     if (producto != null) {
-        BackHandler { elegido = null }
-        FichaDeFoto(producto, copia.huellaDe(producto.varianteId), fotos, preparador, modifier) { elegido = null }
+        val cerrar = {
+            abiertaPor?.let { escaneo?.alCerrarFicha?.invoke(it) }
+            abiertaPor = null
+            elegido = null
+        }
+        BackHandler(onBack = cerrar)
+        FichaDeFoto(producto, copia.huellaDe(producto.varianteId), fotos, preparador, modifier, cerrar)
         return
     }
-    val lista = remember(copia, texto, soloSinFoto, ultimo) { productosParaFotos(copia, texto, soloSinFoto, ultimo) }
-    Column(modifier.fillMaxSize().imePadding().testTag("pantalla-fotos")) {
-        Text(
-            "${copia.fotos.size} de ${copia.productos.size} productos con foto",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp).testTag("fotos-cuantas"),
-        )
-        OutlinedTextField(
-            value = texto,
-            onValueChange = { texto = it },
-            singleLine = true,
-            placeholder = { Text("Nombre o código") },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("fotos-buscar"),
-        )
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .toggleable(soloSinFoto, role = Role.Checkbox) { soloSinFoto = it }
-                .padding(horizontal = 16.dp)
-                .testTag("fotos-solo-sin"),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Checkbox(checked = soloSinFoto, onCheckedChange = null)
-            Spacer(Modifier.width(12.dp))
-            Text("Solo los que no tienen foto", style = MaterialTheme.typography.bodyLarge)
+    val soloIds = varios?.varianteIds
+    val lista = remember(copia, texto, soloSinFoto, ultimo, soloIds) { productosParaFotos(copia, texto, soloSinFoto, ultimo, soloIds) }
+    // Con el buscador enfocado (el teclado arriba) el visor se esconde: con él y el teclado, la lista no cabe.
+    var buscando by remember { mutableStateOf(false) }
+    val enfoque = LocalFocusManager.current
+    val teclado = WindowInsets.isImeVisible
+    var huboTeclado by remember { mutableStateOf(false) }
+    LaunchedEffect(teclado) {
+        // Bajó el teclado (Atrás, o el botón del teclado): el buscador suelta el foco y el visor vuelve.
+        if (teclado) huboTeclado = true else if (huboTeclado) {
+            huboTeclado = false
+            enfoque.clearFocus()
         }
-        if (lista.isEmpty()) {
+    }
+    BoxWithConstraints(modifier.fillMaxSize().imePadding().testTag("pantalla-fotos")) {
+        val escala = LocalDensity.current.fontScale.coerceIn(1f, 2f)
+        val altoVisor = min(maxHeight * PARTE_DEL_VISOR, maxHeight - MINIMO_LISTA * escala)
+        Column(Modifier.fillMaxSize()) {
+            if (escaneo != null && !buscando && altoVisor >= MINIMO_VISOR) {
+                escaneo.visor(Modifier.fillMaxWidth().height(altoVisor).testTag("fotos-visor"))
+            }
             Text(
-                if (texto.isBlank()) "Todos los productos tienen foto." else "Nada con «$texto».",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(16.dp).testTag("fotos-vacia"),
+                "${copia.fotos.size} de ${copia.productos.size} productos con foto",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp).testTag("fotos-cuantas"),
             )
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("fotos-lista")) {
-            items(lista, key = { it.varianteId }) { p ->
-                val huella = copia.huellaDe(p.varianteId)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 64.dp)
-                        .clickable(role = Role.Button) { elegido = p.varianteId }
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .testTag("foto-de-${p.varianteId}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Miniatura(p, huella, fotos, 52.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(p.descripcion, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            listOfNotNull(
-                                "Lo último que escaneaste".takeIf { p.varianteId.equals(ultimo, ignoreCase = true) },
-                                if (huella == null) "Sin foto" else "Con foto",
-                                p.codigo,
-                            ).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+            OutlinedTextField(
+                value = texto,
+                onValueChange = {
+                    texto = it
+                    aviso = null
+                    varios = null
+                },
+                singleLine = true,
+                placeholder = { Text("Nombre o código") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .onFocusChanged { buscando = it.isFocused }
+                    .testTag("fotos-buscar"),
+            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .toggleable(soloSinFoto, role = Role.Checkbox) { soloSinFoto = it }
+                    .padding(horizontal = 16.dp)
+                    .testTag("fotos-solo-sin"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = soloSinFoto, onCheckedChange = null)
+                Spacer(Modifier.width(12.dp))
+                Text("Solo los que no tienen foto", style = MaterialTheme.typography.bodyLarge)
+            }
+            aviso?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("fotos-aviso"),
+                )
+            }
+            varios?.let { v ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("fotos-varios"), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${v.codigo} es de ${v.varianteIds.size} productos: elige uno.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    TextButton(onClick = { varios = null }, modifier = Modifier.heightIn(min = 48.dp).testTag("fotos-varios-quitar")) { Text("Ver todos") }
+                }
+            }
+            if (lista.isEmpty()) {
+                Text(
+                    if (texto.isBlank()) "Todos los productos tienen foto." else "Nada con «$texto».",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp).testTag("fotos-vacia"),
+                )
+            }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("fotos-lista")) {
+                items(lista, key = { it.varianteId }) { p ->
+                    val huella = copia.huellaDe(p.varianteId)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp)
+                            .clickable(role = Role.Button) {
+                                abiertaPor = null
+                                elegido = p.varianteId
+                            }
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("foto-de-${p.varianteId}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Miniatura(p, huella, fotos, 52.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(p.descripcion, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOfNotNull(
+                                    "Lo último que escaneaste".takeIf { p.varianteId.equals(ultimo, ignoreCase = true) },
+                                    if (huella == null) "Sin foto" else "Con foto",
+                                    p.codigo,
+                                ).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
