@@ -2,6 +2,30 @@
 
 Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más nueva va arriba.
 
+## Siguiente (sin número todavía)
+
+- **La conexión con la caja principal va cifrada** (auditoría 2, A6-12; necesita el POS con la red cifrada).
+  - El celular habla con la caja principal por la red cifrada (en su misma IP, puerto 5082) y solo acepta la llave de la
+    caja principal que guardó al darse de alta. Otro equipo de la red no puede hacerse pasar por ella, aunque traiga un
+    certificado con nombre y fechas buenos. Buscar versión nueva (GitHub) sigue igual.
+  - **Dar de alta un celular ya solo va cifrado.** Antes del usuario y el PIN, la app enseña la huella de la caja
+    principal (cinco grupos de cuatro letras y números). Se compara con la de Configuración › Cajas en la caja principal y
+    se toca «Sí coincide»; hasta entonces el PIN no se puede escribir. Si no coincide, se vuelve a buscar. Si la caja
+    principal todavía no habla cifrado, la app pide actualizarla primero.
+  - **Un celular dado de alta antes cambia su llave solo,** la primera vez que encuentra la caja principal ya
+    actualizada: en dos pasos, por la red cifrada. Si se corta en medio, en el siguiente latido ve cuál quedó y sigue. No
+    hay que darlo de alta otra vez, salvo uno dado de alta antes de que la caja principal tuviera llave: Ajustes › La
+    conexión lo dice.
+  - Con una caja principal de antes, que no habla cifrado, sigue por HTTP solo si prueba quién es con la firma de la llave
+    que se guardó. Una vez que habló cifrado con ella, ya no vuelve a HTTP.
+  - Si la caja principal cambia su llave y la nueva viene firmada con la de antes, el celular la aprende solo. Sin esa
+    firma no la acepta y no le manda nada.
+  - Ajustes › La conexión dice si va cifrado y enseña la huella de la caja principal, para compararla en la visita.
+  - Lo que manda el celular (cobrar, imprimir, poner una foto, mandar un conteo) ya no lleva el id de una persona: el
+    celular no habla por nadie.
+  - La primera conexión cifrada espera hasta 15 segundos el saludo, porque la caja principal tarda más en la primera. El
+    registro anota cuánto tardaron la primera y la segunda.
+
 ## 0.5.11 (sin publicar)
 
 - **El efectivo se cobra exacto, como en la caja** (dueño, 2026-12-05: lo único que se redondea son las impresiones).
