@@ -5,13 +5,26 @@ que hoy pasa por el lector de la caja.
 
 > **Alcance: lo máximo en un Pixel 8 Pro.** El escáner lee EAN-13, UPC-A, UPC-E, EAN-8, ITF-14, Code 128 y QR, guía
 > para que el código se lea (muévete, acércate, aléjate, mantén firme, luz, reflejo) y confirma cada lectura con
-> vibración y verde (el bip, si se enciende). No usa la red: sus únicos permisos son la cámara y la vibración. Aquí se exprime y se mide en un solo celular, el equipo de referencia. Todavía no se conecta al POS. El [plan](docs/plan.md) tiene las
-> decisiones y la línea base.
+> vibración y verde (el bip, si se enciende). Aquí se exprime y se mide en un solo celular, el equipo de referencia. El
+> [plan](docs/plan.md) tiene las decisiones y la línea base.
 >
-> **Lo que sigue (2026-11-03): conectarla al POS.** Armar tickets en el piso y mandarlos a una caja, revisar precios (el
-> F9 de la caja), contar inventario y agregar las impresiones por cobrar, sin tocar el núcleo de reconocimiento, que
-> salió bien en las pruebas. La [propuesta de interfaz](docs/propuesta-interfaz.md) y su
-> [prototipo navegable](docs/propuesta-interfaz/prototipo.html) están para aprobar.
+> **Conectada al POS desde la 0.4.0** ([cambios](CAMBIOS.md)): el celular se da de alta como una caja más y lleva la
+> copia del catálogo de esa caja; arma tickets y los manda a una caja, revisa precios, cobra (0.5.1), puede estar enlazado
+> a dos sucursales (0.5.5), manda lo contado a una caja (0.5.6) y agrega las impresiones por cobrar (0.5.8). Es de uso
+> personal (el dueño o alguien de igual confianza).
+>
+> **Un ticket se cobra una sola vez** (auditoría 2 del POS, A5-01 a A5-03; desde la 0.5.10, con el POS de
+> Marioalr/papeleria-pos#325). El Id del ticket se guarda con él y cambia solo cuando se cobra o se vacía. Después de un cobro
+> sin respuesta, «Cobrar» primero le pregunta al POS por ese Id; si no se sabe (sin red, o un POS sin esa pregunta), el ticket
+> se queda «en duda» con el mismo Id y cobrarlo otra vez no lo cobra dos veces. Una venta que cancelaron en la caja no se vuelve
+> a cobrar (con el POS de Marioalr/papeleria-pos#337). La 0.5.11 (#44, sin publicar) lo cierra también al volver a abrir la app:
+> nada sale a cobrar ni a una caja sin quedar guardado antes en el celular, y un ticket ya cobrado se reconoce al abrirla. Lo
+> que se escanea mientras sale un cobro, un ticket a una caja o un conteo se queda en la lista.
+>
+> **La red:** solo habla con la caja principal de la sucursal en uso, en una dirección privada y por HTTP
+> (`caja/RedLocal.kt`). Fuera de la tienda sale solo para actualizarse, a GitHub, por HTTPS y cuando el dueño toca
+> «Buscar versión nueva» (`actualizar/ClienteGithub.kt`). **Sus permisos** (`app/src/main/AndroidManifest.xml`): la
+> cámara, la vibración, Internet (para la caja), la huella (para entrar) e instalar su propia actualización; nada más.
 
 ## Desarrollo
 
@@ -58,7 +71,7 @@ código de barras: [pruebas](docs/pruebas.md).
 | Documento | Contenido |
 |---|---|
 | [Plan](docs/plan.md) | Alcance (el Pixel 8 Pro), decisiones, forma de trabajar (en la tienda solo sábado y domingo), versiones, entregas y la línea base con sus experimentos |
-| [Propuesta de interfaz](docs/propuesta-interfaz.md) | La app conectada al POS (fase 2), para aprobar: los modos Precio, Ticket y Conteo sobre el escáner, el botón rápido con su gesto, las impresiones, mandar a una caja, contar (toda la propuesta, aunque se entrega después del piloto), quién tiene la app, sin red, lo que pide al POS y las entregas; con un [prototipo](docs/propuesta-interfaz/prototipo.html) que se abre con doble clic |
+| [Propuesta de interfaz](docs/propuesta-interfaz.md) | La app conectada al POS (fase 2), entregada por partes desde la 0.4.0; la 0.5 (2026-11-22) cambió la pantalla principal con el visto bueno del dueño. Los modos Precio, Ticket y Conteo sobre el escáner, el botón rápido con su gesto, las impresiones, mandar a una caja, contar (toda la propuesta, aunque se entrega después del piloto), quién tiene la app, sin red, lo que pide al POS y las entregas; con un [prototipo](docs/propuesta-interfaz/prototipo.html) que se abre con doble clic |
 | [El escáner](docs/escaner.md) | Cómo lee, cómo guía y cómo confirma: cámara, motores, localizador, umbrales y estados |
 | [Investigación](docs/investigacion-escaner.md) | Motores, APIs, UX y pruebas, con fuentes verificadas el 2026-10-09 |
 | [Pruebas](docs/pruebas.md) | Pruebas automáticas, emulador, banco de pruebas y pruebas con cualquier código |
