@@ -90,14 +90,31 @@ class EscanearEnFotosTest {
     }
 
     @Test
-    fun `al salir de la vista medio segundo se puede volver a abrir`() {
+    fun `el primer tramo sin codigo al volver tolera dos segundos, porque la camara recien encendida tarda en encontrarlo`() {
         val s = SinReabrir()
         s.fichaCerrada(CUADERNO_CODIGO)
-        s.fase(Fase.ESCANEANDO, 1_000)
-        s.fase(Fase.VIENDO, 1_600)
-        assertTrue(s.deja(CUADERNO_CODIGO, 1_700))
-        // Ya no se ignora: la siguiente también cuenta.
-        assertTrue(s.deja(CUADERNO_CODIGO, 3_000))
+        // R3: un segundo «sin código» con el producto a la vista (la cámara enfoca), y lo encuentra: la ficha no se reabre.
+        s.fase(Fase.ABRIENDO, 0)
+        s.fase(Fase.ESCANEANDO, 100)
+        s.fase(Fase.VIENDO, 1_100)
+        assertFalse(s.deja(CUADERNO_CODIGO, 1_150))
+    }
+
+    @Test
+    fun `al salir de la vista se puede volver a abrir, dos segundos el primer tramo, medio segundo despues`() {
+        val s = SinReabrir()
+        s.fichaCerrada(CUADERNO_CODIGO)
+        s.fase(Fase.ESCANEANDO, 0)
+        s.fase(Fase.VIENDO, 2_100)
+        assertTrue(s.deja(CUADERNO_CODIGO, 2_200))
+        // Otra ficha cerrada: su primer tramo de un segundo no basta, el siguiente de medio segundo sí.
+        s.fichaCerrada(CUADERNO_CODIGO)
+        s.fase(Fase.ESCANEANDO, 3_000)
+        s.fase(Fase.VIENDO, 4_000)
+        assertFalse(s.deja(CUADERNO_CODIGO, 4_050))
+        s.fase(Fase.ESCANEANDO, 5_000)
+        s.fase(Fase.VIENDO, 5_600)
+        assertTrue(s.deja(CUADERNO_CODIGO, 5_650))
     }
 
     @Test

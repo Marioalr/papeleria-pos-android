@@ -70,7 +70,7 @@ class PantallaFotosEscanearTest {
         // El cuaderno y un plumón ya tienen foto.
         val copia = Copia.dePaquete(paquete.copy(fotos = listOf(FotoDto(CUADERNO, "aaaa"), FotoDto(PLUMON, "bbbb"))), 1L)
         val fotos = Fotos(canal, AlmacenFotos(carpeta.newFolder()))
-        val escaneo = EscaneoEnFotos(lectura, { cerradas.add(it) }) { m -> Box(m.background(Color.Black)) }
+        val escaneo = EscaneoEnFotos(lectura, { l -> lectura.compareAndSet(l, null) }, { cerradas.add(it) }) { m -> Box(m.background(Color.Black)) }
         compose.setContent {
             val d = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(d.density, escalaDeLetra)) {
@@ -111,6 +111,21 @@ class PantallaFotosEscanearTest {
         assertTrue("De regreso, el visor vuelve a escanear", existe("fotos-visor"))
         // La misma lectura no se atiende dos veces.
         compose.onNodeWithTag("fotos-lista").assertIsDisplayed()
+    }
+
+    @Test
+    fun `la lectura se consume al atenderla, y una con un numero ya visto tambien abre su ficha`() {
+        abrir()
+        leer(DestinoDeLectura.Ficha(CUADERNO_CODIGO, CUADERNO.lowercase()))
+        assertEquals("La pantalla la consumió", null, lectura.value)
+        compose.onNodeWithTag("ficha-regresar").performScrollTo().performClick()
+        compose.waitForIdle()
+        // R4: Android mató la app mientras la cámara del sistema tomaba la foto; el contador del ViewModel vuelve a empezar
+        // y la siguiente lectura trae otra vez el número 1. Tiene que abrir su ficha igual.
+        lectura.value = LecturaEnFotos(1, DestinoDeLectura.Ficha(LAPIZ_CODIGO, LAPIZ))
+        compose.waitForIdle()
+        compose.onNodeWithTag("ficha-foto").assertIsDisplayed()
+        compose.onNodeWithTag("ficha-estado").assertTextEquals("Sin foto")
     }
 
     @Test
@@ -169,6 +184,7 @@ class PantallaFotosEscanearTest {
         const val PLUMON = "0190c5a2-0000-7000-8000-000000000005"
         const val PLUMON_OTRO = "0190c5a2-0000-7000-8000-000000000006"
         const val CUADERNO_CODIGO = "7509990100019"
+        const val LAPIZ_CODIGO = "7509990100026"
         const val DE_DOS = "7509990100040"
     }
 }

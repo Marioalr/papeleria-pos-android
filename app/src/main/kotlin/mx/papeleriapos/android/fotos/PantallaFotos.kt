@@ -43,7 +43,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -96,11 +95,14 @@ import java.text.Normalizer
  */
 
 /**
- * El escáner de Fotos, para la pantalla: lo leído ([FotosViewModel.lectura]), avisar que se cerró la ficha que abrió un
- * código ([FotosViewModel.fichaCerrada]) y el visor (con su ciclo de vida propio: se apaga al abrir la ficha).
+ * El escáner de Fotos, para la pantalla: lo leído ([FotosViewModel.lectura]), que se consume al atenderlo
+ * ([FotosViewModel.atendida]: nada de comparar números, que vuelven a empezar si Android mata la app), avisar que se cerró
+ * la ficha que abrió un código ([FotosViewModel.fichaCerrada]) y el visor (con su ciclo de vida propio: se apaga al abrir
+ * la ficha).
  */
 class EscaneoEnFotos(
     val lectura: StateFlow<LecturaEnFotos?>,
+    val alAtender: (LecturaEnFotos) -> Unit,
     val alCerrarFicha: (String) -> Unit,
     val visor: @Composable (Modifier) -> Unit,
 )
@@ -171,15 +173,15 @@ fun PantallaFotos(
     var elegido by rememberSaveable { mutableStateOf<String?>(null) }
     // El código que abrió la ficha de ahora (null si se abrió desde la lista): al cerrarla no se vuelve a abrir sola.
     var abiertaPor by rememberSaveable { mutableStateOf<String?>(null) }
-    // Lo que dejó la última lectura: el aviso de «no está» o la lista de un código de varios productos.
-    var aviso by rememberSaveable { mutableStateOf<String?>(null) }
+    // Lo que dejó la última lectura: el aviso de «no está» o la lista de un código de varios productos (los dos se olvidan
+    // si la pantalla se recrea: son de esa lectura).
+    var aviso by remember { mutableStateOf<String?>(null) }
     var varios by remember { mutableStateOf<DestinoDeLectura.Varios?>(null) }
-    var atendida by rememberSaveable { mutableIntStateOf(0) }
     val lectura = escaneo?.lectura?.collectAsStateWithLifecycle()?.value
-    LaunchedEffect(lectura?.numero) {
+    LaunchedEffect(lectura) {
         val l = lectura ?: return@LaunchedEffect
-        if (l.numero <= atendida) return@LaunchedEffect
-        atendida = l.numero
+        // Se consume al atenderla: no depende de un número guardado contra un contador que vuelve a empezar (R4).
+        escaneo.alAtender(l)
         when (val d = l.destino) {
             is DestinoDeLectura.Ficha -> {
                 aviso = null
