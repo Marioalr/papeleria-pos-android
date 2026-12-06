@@ -9,6 +9,10 @@ import mx.papeleriapos.android.impresiones.ImpresionDeControlPrintElegida
  * secuencia de la app»): JSON en camelCase, los enums como número, las fechas en ISO 8601, los montos en centavos y las
  * cantidades en milésimas. Solo los campos que la app usa: lo demás del paquete se ignora al leer y nunca se guarda; en
  * particular los usuarios con el hash de su PIN, sus permisos y reglas, y los clientes con su crédito («Privacidad»).
+ *
+ * Nunca un id de persona (auditoría 2, 2G; docs/propuestas/sesion-y-tls.md del POS, decisión 4): el celular no entra como
+ * nadie (cobra a nombre del cajero del turno, A5-D1), y el servicio rechaza con 403 una petición con la llave de un celular
+ * que traiga `cajeroId` o `usuarioId`. Por eso esos campos no existen en lo que manda la app: no se pueden llenar por error.
  */
 
 /** El JSON de la API: lo que no se conoce se salta y un `null` donde se espera un valor toma el de omisión. */
@@ -74,6 +78,38 @@ data class AltaCajaDto(val caja: CajaDto, val llave: String, val llaveDelServici
 /** `GET /api/identidad?caja=…&reto=…`: la prueba de que ese servicio dio de alta a esta caja ([Identidad]). */
 @Serializable
 data class IdentidadServicioDto(val prueba: String = "", val llaveDelServicio: String? = null, val firma: String? = null)
+
+/**
+ * `GET /api/identidad/2?caja=…&reto=…`, solo por TLS ([Identidad.revisarDos]): la prueba, la llave pública del servicio, el
+ * puerto TLS en que contestó y la firma de todo eso. Después de un cambio de llave planeado, además la llave de antes
+ * ([llaveAnterior]) y la firma con ella de la de ahora ([firmaDelCambio]): un celular que conoce la de antes aprende la nueva
+ * sin darse de alta otra vez.
+ */
+@Serializable
+data class IdentidadServicioDosDto(
+    val prueba: String = "",
+    val llaveDelServicio: String? = null,
+    val puertoCifrado: Int = 0,
+    val firma: String? = null,
+    val llaveAnterior: String? = null,
+    val firmaDelCambio: String? = null,
+)
+
+/**
+ * El primer paso del cambio de llave de este celular (`POST /api/cajas/{id}/llave-nueva`, decisión 2 del POS): con la llave de
+ * ahora, por TLS, la huella sin tipo de la nueva ([LlaveCaja.huellaSinTipo]). La llave nueva no viaja aquí: en el segundo paso
+ * se usa, y así el servicio sabe que el celular la tiene.
+ */
+@Serializable
+data class SolicitudLlaveNueva(val huellaSinTipo: String)
+
+/** Lo que contesta el segundo paso: la llave nueva ya es la de esta caja, con su tipo de equipo (0 caja, 1 celular). */
+@Serializable
+data class LlaveEstrenadaDto(val tipo: Int = 0)
+
+/** Un equipo de `GET /api/cajas/equipos`: la app solo lo pide para saber si una llave por estrenar ya sirve. */
+@Serializable
+data class EquipoDeCajaDto(val cajaId: String = "", val tipo: Int = 0, val llaveDeAntes: Boolean = false)
 
 // ── La copia ──
 
@@ -237,9 +273,12 @@ data class ImpresionDto(
     val salio: Boolean = false,
 )
 
-/** `POST /api/cajas/{id}/ventas/{ventaId}/imprimir`: [id], el de esta petición (la misma otra vez no saca otro papel). */
+/**
+ * `POST /api/cajas/{id}/ventas/{ventaId}/imprimir`: [id], el de esta petición (la misma otra vez no saca otro papel). Sin
+ * `cajeroId`: lo pide el celular, no una persona.
+ */
 @Serializable
-data class SolicitudImprimir(val id: String, val cajeroId: String? = null, val motivo: String? = null)
+data class SolicitudImprimir(val id: String, val motivo: String? = null)
 
 /**
  * Un renglón, el mismo al mandar, cotizar y cobrar: el producto de la copia (su variante y presentación) y, por si acaso,
@@ -343,7 +382,7 @@ data class CotizacionDto(
 
 /**
  * `POST /api/cajas/{id}/cobrar`. [id], uno por ticket: es el Id de la venta, y mandarlo otra vez no cobra dos veces.
- * [caja], en el turno de qué caja entra (vacía: la única con turno abierto). [cajeroId] vacío: el cajero de ese turno.
+ * [caja], en el turno de qué caja entra (vacía: la única con turno abierto). Sin `cajeroId`: cobra el cajero de ese turno.
  * [totalVisto]: el total exacto que el celular enseñó; si el del servicio es otro, no cobra.
  */
 @Serializable
@@ -352,7 +391,6 @@ data class SolicitudCobrar(
     val renglones: List<RenglonMandado>,
     val cobros: List<CobroPedido>,
     val caja: String? = null,
-    val cajeroId: String? = null,
     val totalVisto: Long? = null,
     /**
      * Que salga el ticket de esta venta (la casilla del cobro; paso 11 del documento del POS): cierto, que salga; falso, que
@@ -415,9 +453,9 @@ data class EstadoDelCobroDto(val id: String = "", val cobrado: Boolean? = null, 
 @Serializable
 data class FotoDto(val varianteId: String, val huella: String = "")
 
-/** `PUT /api/fotos/{varianteId}`: la imagen en base64, sin «data:…». Con la llave de un celular no hace falta el usuario. */
+/** `PUT /api/fotos/{varianteId}`: la imagen en base64, sin «data:…». Sin `usuarioId`: con la llave de un celular, el servicio lo rechazaría. */
 @Serializable
-data class SolicitudFoto(val imagenBase64: String, val usuarioId: String? = null)
+data class SolicitudFoto(val imagenBase64: String)
 
 /** La foto ya guardada (240 px por su lado más largo), para enseñarla sin volver a pedirla. */
 @Serializable
@@ -471,7 +509,6 @@ data class SolicitudMandarConteo(
     val id: String,
     val destino: String,
     val contadoUtc: String?,
-    val usuarioId: String? = null,
     val enviadoUtc: String? = null,
     val renglones: List<RenglonContado>,
 )

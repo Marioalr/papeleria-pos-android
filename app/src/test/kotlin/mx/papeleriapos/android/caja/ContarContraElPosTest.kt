@@ -30,9 +30,10 @@ import java.io.File
 /**
  * El conteo contra un servicio del POS de verdad con la base ficticia, nunca contra la tienda. Solo corre con `POS_URL` y,
  * para aceptarlo del lado de la caja, `POS_CAJA` y `POS_LLAVE_CAJA` (una caja con turno abierto de alguien con «Conteo
- * completo de un departamento») y `POS_ACEPTA` (el id de ese usuario):
+ * completo de un departamento»), `POS_ACEPTA` (el id de ese usuario) y `POS_PIN_ACEPTA` (su PIN: desde la red cifrada, aceptar
+ * a nombre de alguien pide su sesión, y la caja entra con su ficha, `api/cajas/{id}/sesion`; auditoría 2, 2G, decisión 4):
  *
- * `POS_URL=http://127.0.0.1:5080 POS_CAJA=… POS_LLAVE_CAJA=… POS_ACEPTA=… ./gradlew :app:testDebugUnitTest --tests '*ContarContraElPos*'`
+ * `POS_URL=http://127.0.0.1:5080 POS_CAJA=… POS_LLAVE_CAJA=… POS_ACEPTA=… POS_PIN_ACEPTA=… ./gradlew :app:testDebugUnitTest --tests '*ContarContraElPos*'`
  */
 @RunWith(AndroidJUnit4::class)
 class ContarContraElPosTest {
@@ -40,17 +41,22 @@ class ContarContraElPosTest {
     private val cajaQueAcepta = System.getenv("POS_CAJA")
     private val llaveDeLaCaja = System.getenv("POS_LLAVE_CAJA")
     private val acepta = System.getenv("POS_ACEPTA")
+    private val pinAcepta = System.getenv("POS_PIN_ACEPTA")
 
     @Test
     fun `se manda, no se duplica, la caja lo acepta y el celular ve como quedo`() = runBlocking {
-        assumeTrue("Sin POS_URL, POS_CAJA, POS_LLAVE_CAJA y POS_ACEPTA no corre", url != null && cajaQueAcepta != null && llaveDeLaCaja != null && acepta != null)
+        assumeTrue(
+            "Sin POS_URL, POS_CAJA, POS_LLAVE_CAJA, POS_ACEPTA y POS_PIN_ACEPTA no corre",
+            url != null && cajaQueAcepta != null && llaveDeLaCaja != null && acepta != null && pinAcepta != null,
+        )
         val d = RedLocal.direccionDe(url!!)!!
         val app: Context = ApplicationProvider.getApplicationContext()
         val carpeta = File(app.cacheDir, "copia-conteo-${System.nanoTime()}")
         val prefs = app.getSharedPreferences("conexion-conteo-${System.nanoTime()}", Context.MODE_PRIVATE)
         val c = Conexion(AlmacenAlta(prefs, Cifrador.Transparente), AlmacenCopia(carpeta), ClienteCaja(), "Prueba JVM", hilo = Dispatchers.Unconfined)
-        val s = c.opcionesDeAlta(d, "dueno", "3333")[0]
-        val alta = c.darDeAlta(d, "dueno", "3333", s.id, "Celular que cuenta", Conexion.seriePropuesta(s.cajas))
+        val abierta = c.abrirAlta(d, puertoCifradoDe(d))
+        val s = c.opcionesDeAlta(abierta, "dueno", "3333")[0]
+        val alta = c.darDeAlta(abierta, "dueno", "3333", s.id, "Celular que cuenta", Conexion.seriePropuesta(s.cajas))
         val copia = withTimeout(60_000) { c.copia.filterNotNull().first() }
         val catalogo = ProductosDeLaCopia.armar(copia, Fecha.de(2026, 11, 27))
 
@@ -80,12 +86,19 @@ class ContarContraElPosTest {
         assertEquals(recibida.id, otraVez.id)
         assertEquals(1, c.conteosMandados().count { it.id == recibida.id })
 
-        // En la caja, quien puede la acepta con un cambio: el primero queda en 5.
+        // En la caja, quien puede entra con su ficha y su PIN (la sesión vuelve en X-Sesion) y la acepta con un cambio: el primero queda en 5.
+        val entrada = OkHttpClient().newCall(
+            Request.Builder().url("${url!!.trimEnd('/')}/api/cajas/$cajaQueAcepta/sesion")
+                .header(ClienteCaja.ENCABEZADO_LLAVE, llaveDeLaCaja!!)
+                .post("""{"usuarioId":"$acepta","pin":"$pinAcepta"}""".toRequestBody("application/json".toMediaType())).build(),
+        ).execute()
+        val sesion = entrada.use { it.header("X-Sesion") }
         val primero = renglones[0].varianteId!!
         val cuerpo = """{"usuarioId":"$acepta","renglones":[{"varianteId":"$primero","cantidadMilesimas":5000},{"varianteId":"${renglones[1].varianteId}","cantidadMilesimas":${renglones[1].cantidadMilesimas}}]}"""
         val r = OkHttpClient().newCall(
-            Request.Builder().url("${d.url}api/cajas/$cajaQueAcepta/conteos-recibidos/${recibida.id}/aceptar")
+            Request.Builder().url("${url!!.trimEnd('/')}/api/cajas/$cajaQueAcepta/conteos-recibidos/${recibida.id}/aceptar")
                 .header(ClienteCaja.ENCABEZADO_LLAVE, llaveDeLaCaja!!)
+                .apply { if (sesion != null) header("X-Sesion", sesion) }
                 .post(cuerpo.toRequestBody("application/json".toMediaType())).build(),
         ).execute()
         println("Aceptar en la caja: ${r.code} ${r.body?.string()?.take(300)}")

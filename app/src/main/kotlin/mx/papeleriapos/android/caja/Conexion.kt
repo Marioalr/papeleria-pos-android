@@ -63,6 +63,11 @@ data class EstadoConexion(
     val leida: Boolean = false,
     /** Todas las sucursales enlazadas, la activa también, en el orden en que se dieron de alta. */
     val enlaces: List<Enlace> = emptyList(),
+    /**
+     * La caja principal contestó por HTTP y lo probó con su firma, porque todavía no habla cifrado (una de antes de la red cifrada,
+     * auditoría 2, A6-12): «Sin cifrar: actualiza la caja principal». Falso por TLS y mientras no se sabe.
+     */
+    val sinCifrar: Boolean = false,
 ) {
     /** Las sucursales enlazadas que no son la activa: a las que se puede cambiar. */
     val otras: List<Enlace> get() = enlaces.filter { e -> !e.cajaId.equals(alta?.caja?.id, ignoreCase = true) }
@@ -76,6 +81,11 @@ data class EstadoConexion(
  *
  * Lo que nunca hace: abrir turno, vender, mandar a la bandeja ni pedir la sesión de nadie. Y nunca late en segundo plano:
  * solo entre [alFrente] y [alFondo].
+ *
+ * La red cifrada (auditoría 2, A6-12; docs/propuestas/sesion-y-tls.md del POS, decisiones 1 y 2): con la llave del servicio
+ * guardada, primero TLS con esa llave fijada ([LlaveFijada]). Un alta con llave nueva habla solo por TLS y prueba quién es con la
+ * identidad versión 2; una con la llave de antes la estrena por TLS en dos pasos. Solo si la red cifrada no contesta y nunca ha
+ * hablado TLS con esa caja principal, por HTTP, y solo si la versión 1 viene firmada con la llave guardada.
  */
 /**
  * A dónde se manda el ticket (docs/celular-como-caja.md del POS, paso 9): [Conexion] con la llave del alta; las pruebas,
@@ -137,6 +147,19 @@ interface CanalDeFotos {
  */
 /** [cuerpo]: lo que contestó el servicio en un 409, para los que traen más que el mensaje (las impresiones al cobrar). */
 class NoSeMando(mensaje: String, val codigo: String? = null, val sinRed: Boolean = false, val http: Int? = null, val cuerpo: String? = null) : Exception(mensaje)
+
+/**
+ * El alta ya abierta por TLS ([Conexion.abrirAlta]): la dirección de la caja principal (su IP y el puerto HTTP, para encontrarla
+ * después por UDP), el puerto TLS, lo que dijo `api/estado` y la llave del certificado de ese saludo, la única con que siguen el
+ * usuario y el PIN.
+ */
+data class AltaAbierta(val direccion: Direccion, val puertoCifrado: Int, val llaveVista: String, val estado: EstadoServicioDto) {
+    /** Lo que compara el dueño con Configuración › Cajas de la caja principal: la huella larga de [llaveVista]. */
+    val huella: String get() = HuellaLarga.de(llaveVista).orEmpty()
+
+    /** La red cifrada de la caja principal, solo con [llaveVista]. */
+    val cifrada: Direccion get() = direccion.cifrada(puertoCifrado, llaveVista)
+}
 
 class Conexion(
     private val almacenAlta: AlmacenAlta,
@@ -252,7 +275,7 @@ class Conexion(
         val gen = generacion
         if (sinComprobar) {
             a = when (comprobar(a)) {
-                Comprobacion.PROBADA -> a
+                Comprobacion.PROBADA -> alta ?: return
                 Comprobacion.NO_CONTESTA -> {
                     sinContestar(a, gen, fallaDeIdentidad)
                     return
@@ -261,13 +284,17 @@ class Conexion(
                     _estado.update { it.copy(red = Red.CAIDA) }
                     reencontrar(a, gen) ?: return
                 }
+                Comprobacion.NO_LA_CONOCE -> {
+                    if (gen == generacion) olvidarAlta(SIN_ACCESO)
+                    return
+                }
             }
             if (gen != generacion) return
             sinComprobar = false
         }
         val desde = cronometro()
         val estadoServicio = try {
-            cliente.estado(a.direccion, a.llave, a.caja.id)
+            cliente.estado(a.destino, a.llave, a.caja.id)
         } catch (e: ErrorDelPos) {
             if (gen != generacion) return
             if (e.sinAlta) sinLlave(a, gen) else _estado.update { it.copy(aviso = e.message) }
@@ -303,7 +330,7 @@ class Conexion(
     /** Con [aplicar] falso, los cambios solo se piden para saber si la llave sigue sirviendo: no se aplica ni se guarda nada. */
     private suspend fun pedirCambios(a: Alta, c: Copia, gen: Long, aplicar: Boolean) {
         val cambios = try {
-            cliente.cambios(a.direccion, a.llave, c)
+            cliente.cambios(a.destino, a.llave, c)
         } catch (e: ErrorDelPos) {
             if (gen != generacion) return
             if (e.sinAlta) sinLlave(a, gen) else if (aplicar) _estado.update { it.copy(aviso = e.message) }
@@ -340,7 +367,7 @@ class Conexion(
     private suspend fun descargar(a: Alta, gen: Long) {
         _estado.update { it.copy(bajando = true) }
         try {
-            val paquete = cliente.paquete(a.direccion, a.llave, a.caja.id)
+            val paquete = cliente.paquete(a.destino, a.llave, a.caja.id)
             val nueva = Copia.dePaquete(paquete, reloj())
             // Mientras bajaba se olvidó el alta (o se dio otra): no es de nadie.
             if (gen != generacion) return
@@ -400,22 +427,20 @@ class Conexion(
         _estado.update { it.copy(copia = c.resumen()) }
     }
 
-    private enum class Comprobacion { PROBADA, NO_CONTESTA, OTRO }
+    private enum class Comprobacion { PROBADA, NO_CONTESTA, OTRO, NO_LA_CONOCE }
 
-    /** Si en la dirección guardada sigue la caja principal: `GET /api/identidad` sin llave, con un reto ([Identidad]). */
-    private suspend fun comprobar(a: Alta): Comprobacion {
-        val reto = Identidad.nuevoReto()
-        val respuesta = try {
-            cliente.identidad(a.direccion, a.caja.id, reto)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IOException) {
-            fallaDeIdentidad = e
-            return Comprobacion.NO_CONTESTA
-        } catch (e: Exception) {
-            return Comprobacion.OTRO
+    /**
+     * Si en la dirección guardada sigue la caja principal ([probar]), sin mandarle la llave antes de que lo pruebe. Si lo prueba,
+     * [alta] queda como la dejó la prueba (la llave del servicio nueva y firmada, la de este celular estrenada) y se guarda.
+     */
+    private suspend fun comprobar(a: Alta): Comprobacion = when (val p = probar(a, a.direccion)) {
+        is Prueba.Es -> {
+            usar(a, p)
+            Comprobacion.PROBADA
         }
-        return if (Identidad.esLaCajaPrincipal(respuesta, a.llave, a.llaveDelServicio, a.caja.id, reto, a.direccion)) Comprobacion.PROBADA else Comprobacion.OTRO
+        Prueba.NoContesta -> Comprobacion.NO_CONTESTA
+        Prueba.Otro -> Comprobacion.OTRO
+        Prueba.NoLaConoce -> Comprobacion.NO_LA_CONOCE
     }
 
     /**
@@ -426,7 +451,7 @@ class Conexion(
      */
     private suspend fun sinLlave(a: Alta, gen: Long) {
         when (comprobar(a)) {
-            Comprobacion.PROBADA -> Unit
+            Comprobacion.PROBADA, Comprobacion.NO_LA_CONOCE -> Unit
             Comprobacion.NO_CONTESTA -> {
                 sinComprobar = true
                 return
@@ -441,7 +466,7 @@ class Conexion(
 
     /**
      * La caja principal cambió de IP: se busca otra vez por UDP y, antes de mandarle la llave, se le pide que pruebe quién
-     * es ([Identidad]). Se acepta la primera que lo prueba; null si ninguna (o si mientras se olvidó el alta).
+     * es ([probar]). Se acepta la primera que lo prueba; null si ninguna (o si mientras se olvidó el alta).
      */
     private suspend fun reencontrar(a: Alta, gen: Long): Alta? {
         val candidatas = try {
@@ -453,30 +478,179 @@ class Conexion(
         }
         for (d in candidatas) {
             if (d == a.direccion) continue
-            if (!pruebaEn(a, d)) continue
+            val p = probar(a, d) as? Prueba.Es ?: continue
             if (gen != generacion) return null
-            val nueva = a.copy(direccion = d)
-            almacenAlta.guardarDireccion(a.caja.id, d)
-            alta = nueva
+            usar(a, p)
             sinComprobar = false
             fallos = 0
-            _estado.update { it.copy(alta = nueva, enlaces = enlaces()) }
-            return nueva
+            return alta
         }
         return null
     }
 
-    /** Si en [d] contesta la caja principal que dio de alta [a] y lo prueba ([Identidad]); sin llave en la pregunta. */
-    private suspend fun pruebaEn(a: Alta, d: Direccion): Boolean {
+    // ---- Quién es la caja principal: TLS primero ----
+
+    /** Lo que se supo de un servicio al pedirle que pruebe que es la caja principal de un alta. */
+    private sealed interface Prueba {
+        /** Lo probó: [alta] es como queda (en esa dirección, quizá con otra llave del servicio o la de este celular estrenada). */
+        data class Es(val alta: Alta, val sinCifrar: Boolean) : Prueba
+
+        /** No contestó (o no a tiempo). */
+        data object NoContesta : Prueba
+
+        /** Contestó, pero no probó ser la caja principal de esta alta: no se le manda la llave. */
+        data object Otro : Prueba
+
+        /** La caja principal, por TLS con su llave (así que es ella), dice que ya no conoce a este celular. */
+        data object NoLaConoce : Prueba
+    }
+
+    /**
+     * Si en [d] (su IP y el puerto HTTP) contesta la caja principal de [a] y lo prueba, como `ReencuentroDeLaPrincipal` de la caja:
+     *
+     * - con la llave nueva, solo la identidad versión 2, por TLS; nunca baja;
+     * - con la llave de antes y la del servicio guardada, primero TLS con esa llave fijada, para estrenar la nueva ([estrenar]);
+     * - sin llave del servicio guardada (un alta de antes de que el servicio la tuviera), no hay contra qué fijar TLS: la versión
+     *   1 por HTTP, como antes. Esa alta se da de alta otra vez (Ajustes › La conexión lo dice).
+     */
+    private suspend fun probar(a: Alta, d: Direccion): Prueba = when {
+        a.llaveDelServicio == null -> versionUno(a, d)
+        a.llaveNueva -> versionDos(a, d)
+        else -> estrenar(a, d)
+    }
+
+    /**
+     * La identidad versión 1, por HTTP en [d], sin llave en la pregunta ([Identidad.esLaCajaPrincipal]): con la llave del servicio
+     * guardada, solo si la firma es de ella. Es lo único que deja hablar por HTTP (decisión 1 del POS, «Bajar a HTTP»).
+     */
+    private suspend fun versionUno(a: Alta, d: Direccion): Prueba {
         val reto = Identidad.nuevoReto()
         val respuesta = try {
             cliente.identidad(d, a.caja.id, reto)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: IOException) {
+            fallaDeIdentidad = e
+            return Prueba.NoContesta
         } catch (e: Exception) {
-            return false
+            return Prueba.Otro
         }
-        return Identidad.esLaCajaPrincipal(respuesta, a.llave, a.llaveDelServicio, a.caja.id, reto, d)
+        return if (Identidad.esLaCajaPrincipal(respuesta, a.llave, a.llaveDelServicio, a.caja.id, reto, d)) Prueba.Es(a.copy(direccion = d), sinCifrar = true) else Prueba.Otro
+    }
+
+    /**
+     * La identidad versión 2, por TLS en la IP de [d] y el puerto TLS del alta ([Identidad.revisarDos]). El certificado no se fija
+     * aquí, se anota: así una caja principal que cambió su llave y la firmó con la de antes se reconoce, y desde entonces solo
+     * la nueva; con otra llave sin esa firma, es otra.
+     */
+    private suspend fun versionDos(a: Alta, d: Direccion): Prueba {
+        val cifrada = Direccion(d.ip, a.puertoCifrado)
+        val reto = Identidad.nuevoReto()
+        val vista = try {
+            cliente.identidadDos(cifrada, a.caja.id, reto)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            fallaDeIdentidad = e
+            return Prueba.NoContesta
+        } catch (e: Exception) {
+            return Prueba.Otro
+        }
+        return when (val r = Identidad.revisarDos(vista.respuesta, vista.llaveVista, a.llave, a.llaveDelServicio, a.caja.id, reto, cifrada)) {
+            is Identidad.ResultadoDos.Probo -> Prueba.Es(a.copy(direccion = d, yaHabloTls = true), sinCifrar = false)
+            is Identidad.ResultadoDos.CambioDeLlave -> {
+                registrar(
+                    "La caja principal (${cifrada}) cambió su llave (${Identidad.huellaCorta(a.llaveDelServicio)} → ${Identidad.huellaCorta(r.nueva)}) " +
+                        "y la nueva viene firmada con la de antes: desde ahora solo la nueva.",
+                    aviso = false,
+                )
+                Prueba.Es(a.copy(direccion = d, llaveDelServicio = r.nueva, yaHabloTls = true), sinCifrar = false)
+            }
+            Identidad.ResultadoDos.OtraLlave, Identidad.ResultadoDos.NoProbo -> Prueba.Otro
+        }
+    }
+
+    /**
+     * Estrena la llave de este celular por TLS, con la llave del servicio fijada (decisión 2 del POS, a; `EstrenoDeLaLlave` de la
+     * caja), en dos pasos que aguantan un corte: la nueva se guarda junto a la de ahora antes de pedirla; con la de ahora se le
+     * pide al servicio que la acepte; y se confirma usando la nueva. Si quedó una a medias, primero se ve si ya sirve.
+     *
+     * Saludar con la llave guardada ya prueba que es la caja principal, y desde la primera respuesta por ahí ya habló TLS con ella:
+     * no vuelve a bajar a HTTP (decisión 1 del POS, «En cuanto la ve una vez por TLS, ya no baja nunca»). Solo si la red cifrada
+     * no contesta (una caja principal de antes) y nunca habló TLS con ella, la versión 1 por HTTP con la firma ([versionUno]); un
+     * certificado con otra llave nunca baja.
+     */
+    private suspend fun estrenar(a: Alta, d: Direccion): Prueba {
+        val cifrada = d.cifrada(a.puertoCifrado, a.llaveDelServicio!!)
+        // Lo que va quedando guardado: si algo falla a medias, con la llave por estrenar que ya se anotó.
+        var actual = a
+        /** Contestó por TLS con su llave: desde ahora no baja a HTTP. */
+        fun hablo() {
+            if (actual.yaHabloTls) return
+            actual = actual.copy(yaHabloTls = true)
+            guardar(actual)
+        }
+        try {
+            a.llavePorEstrenar?.let { pendiente ->
+                try {
+                    cliente.equipos(cifrada, pendiente)
+                    // Ya sirve: el servicio la estrenó y aquí no se alcanzó a guardar.
+                    return Prueba.Es(estrenada(actual.copy(direccion = d), pendiente), sinCifrar = false)
+                } catch (e: ErrorDelPos) {
+                    // No sirve: el servicio no la conoce. Otra vez, con una nueva.
+                    hablo()
+                }
+            }
+            val nueva = LlaveCaja.nueva()
+            actual = actual.copy(llavePorEstrenar = nueva)
+            guardar(actual)
+            cliente.pedirLlaveNueva(cifrada, a.llave, a.caja.id, LlaveCaja.huellaSinTipo(nueva))
+            hablo()
+            val estrenadaComo = cliente.confirmarLlaveNueva(cifrada, nueva, a.caja.id)
+            val lista = estrenada(actual.copy(direccion = d), nueva)
+            registrar("Este celular estrenó su llave por la red cifrada (${cifrada}), como ${if (estrenadaComo.tipo == 1) "celular" else "caja"}.", aviso = false)
+            return Prueba.Es(lista, sinCifrar = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ErrorDelPos) {
+            // Contestó por TLS con su llave: es la caja principal, y ya habló cifrado.
+            hablo()
+            // Un 401: ya no conoce a este celular.
+            if (e.http == 401) return Prueba.NoLaConoce
+            // No pudo estrenarla ahora (se reinició entre los dos pasos, 409): la de ahora sigue en el servicio, pero por TLS solo
+            // sirve para estrenar. Se vuelve a intentar en el siguiente latido; mientras, la copia.
+            return Prueba.NoContesta
+        } catch (e: IOException) {
+            fallaDeIdentidad = e
+            // Un certificado con otra llave: otro, o alguien en medio. Nunca se baja a HTTP por eso.
+            if (LlaveFijada.esOtraLlave(e)) return Prueba.Otro
+            // Algo saludó y se cortó: no se sabe que no hable TLS.
+            if (e is javax.net.ssl.SSLException) return Prueba.NoContesta
+            // La red cifrada no contesta: una caja principal de antes. Solo si nunca habló TLS con ella, y solo con su firma.
+            return if (actual.yaHabloTls) Prueba.NoContesta else versionUno(actual, d)
+        }
+    }
+
+    /** Lo de [a] con la llave nueva ya estrenada: desde ahora solo TLS. Se guarda. */
+    private fun estrenada(a: Alta, nueva: String): Alta {
+        val lista = a.copy(llave = nueva, llavePorEstrenar = null, llaveNueva = true, yaHabloTls = true)
+        guardar(lista)
+        return lista
+    }
+
+    /** Guarda [nueva] en el disco y, si es el alta activa, también aquí: lo que se haga después ya va con ella. */
+    private fun guardar(nueva: Alta) {
+        almacenAlta.actualizar(nueva)
+        if (alta?.caja?.id.equals(nueva.caja.id, ignoreCase = true)) alta = nueva
+    }
+
+    /** Lo que dejó una prueba que sí probó: se guarda si cambió algo y, si es el alta activa, desde ahora es esa. */
+    private fun usar(antes: Alta, p: Prueba.Es) {
+        if (p.alta != antes) guardar(p.alta)
+        if (alta?.caja?.id.equals(p.alta.caja.id, ignoreCase = true)) {
+            alta = p.alta
+            _estado.update { it.copy(alta = p.alta, sinCifrar = p.sinCifrar, enlaces = enlaces()) }
+        }
     }
 
     // ---- Las sucursales enlazadas ----
@@ -498,7 +672,7 @@ class Conexion(
     }
 
     /** Deja [nueva] como el alta activa, con su copia del disco; el latido empieza otra vez con ella. */
-    private fun activar(nueva: Alta, comprobada: Boolean) {
+    private fun activar(nueva: Alta, comprobada: Boolean, sinCifrar: Boolean = false) {
         generacion++
         descarga?.cancel()
         alta = nueva
@@ -507,7 +681,7 @@ class Conexion(
         caidaRegistrada = null
         val c = almacenCopia.leer(nueva.caja.id)?.takeIf { it.caja.id.equals(nueva.caja.id, ignoreCase = true) }
         _copia.value = c
-        _estado.value = EstadoConexion(alta = nueva, copia = c?.resumen(), leida = true, enlaces = enlaces())
+        _estado.value = EstadoConexion(alta = nueva, copia = c?.resumen(), leida = true, enlaces = enlaces(), sinCifrar = sinCifrar)
         registrar("Ahora con la sucursal ${nueva.caja.sucursal.ifBlank { nueva.caja.id }} (${nueva.direccion})", aviso = false)
         // El latido de la otra se tira; con esta empieza ahora, no en 30 s.
         if (alFrente) {
@@ -526,9 +700,7 @@ class Conexion(
         leerSiFalta()
         val e = almacenAlta.enlaces().firstOrNull { it.caja.id.equals(cajaId, ignoreCase = true) }
             ?: throw NoSeMando("Esa sucursal ya no está enlazada en este celular.")
-        val donde = if (pruebaEn(e, e.direccion)) {
-            e.direccion
-        } else {
+        val probo = probar(e, e.direccion) as? Prueba.Es ?: run {
             val candidatas = try {
                 descubrir()
             } catch (ex: CancellationException) {
@@ -536,15 +708,21 @@ class Conexion(
             } catch (ex: Exception) {
                 emptyList()
             }
-            candidatas.firstOrNull { it != e.direccion && pruebaEn(e, it) }
+            var encontrada: Prueba.Es? = null
+            for (d in candidatas) {
+                if (d == e.direccion) continue
+                encontrada = probar(e, d) as? Prueba.Es ?: continue
+                break
+            }
+            encontrada
         } ?: throw NoSeMando(
             "No se encontró la caja principal de ${e.caja.sucursal.ifBlank { "esa sucursal" }} en esta red: revisa que el celular esté en su Wi-Fi y que esté encendida, con Papelería POS abierto.",
             sinRed = true,
         )
-        if (donde != e.direccion) almacenAlta.guardarDireccion(e.caja.id, donde)
+        val nueva = probo.alta
+        if (nueva != e) almacenAlta.actualizar(nueva)
         almacenAlta.activar(e.caja.id)
-        val nueva = e.copy(direccion = donde)
-        activar(nueva, comprobada = true)
+        activar(nueva, comprobada = true, sinCifrar = probo.sinCifrar)
         nueva
     }
 
@@ -552,26 +730,26 @@ class Conexion(
 
     /** Las cajas de la sucursal a las que se puede mandar (las que tienen turno), con si tienen la venta abierta. */
     override suspend fun cajasParaMandar(): List<CajaParaMandarDto> = withContext(hilo) {
-        conLlave("Las cajas no contestaron") { a -> cliente.paraMandar(a.direccion, a.llave, a.caja.id) }
+        conLlave("Las cajas no contestaron") { a -> cliente.paraMandar(a.destino, a.llave, a.caja.id) }
     }
 
     /** Manda el ticket; el servicio contesta cuando la caja ya lo guardó en su espera. */
     override suspend fun mandar(solicitud: SolicitudMandarTicket): TicketMandadoDto = withContext(hilo) {
-        conLlave("Mandar el ticket no contestó") { a -> cliente.mandar(a.direccion, a.llave, a.caja.id, solicitud) }
+        conLlave("Mandar el ticket no contestó") { a -> cliente.mandar(a.destino, a.llave, a.caja.id, solicitud) }
     }
 
     // ---- Mandar un conteo a una caja ----
 
     override suspend fun cajasParaContar(): List<CajaParaContarDto> = withContext(hilo) {
-        conLlave("Las cajas no contestaron") { a -> cliente.paraContar(a.direccion, a.llave, a.caja.id) }
+        conLlave("Las cajas no contestaron") { a -> cliente.paraContar(a.destino, a.llave, a.caja.id) }
     }
 
     override suspend fun mandarConteo(solicitud: SolicitudMandarConteo): ConteoMandadoDto = withContext(hilo) {
-        conLlave("Mandar el conteo no contestó") { a -> cliente.mandarConteo(a.direccion, a.llave, a.caja.id, solicitud) }
+        conLlave("Mandar el conteo no contestó") { a -> cliente.mandarConteo(a.destino, a.llave, a.caja.id, solicitud) }
     }
 
     override suspend fun conteosMandados(): List<ConteoMandadoDto> = withContext(hilo) {
-        conLlave("Los conteos no contestaron") { a -> cliente.conteos(a.direccion, a.llave, a.caja.id) }
+        conLlave("Los conteos no contestaron") { a -> cliente.conteos(a.destino, a.llave, a.caja.id) }
     }
 
     // ---- Las impresiones por cobrar ----
@@ -579,59 +757,59 @@ class Conexion(
     /** Con un POS que todavía no las da al celular (404 sin código), lo dice así. */
     override suspend fun impresionesPorCobrar(firma: Long?): mx.papeleriapos.android.impresiones.ImpresionesDelCelularDto? = withContext(hilo) {
         try {
-            conLlave("Las impresiones no contestaron") { a -> cliente.impresiones(a.direccion, a.llave, a.caja.id, firma) }
+            conLlave("Las impresiones no contestaron") { a -> cliente.impresiones(a.destino, a.llave, a.caja.id, firma) }
         } catch (e: NoSeMando) {
             if (e.http == 404 && e.codigo == null) throw NoSeMando(POS_SIN_IMPRESIONES, http = 404) else throw e
         }
     }
 
     override suspend fun cuantasPorCobrar(): mx.papeleriapos.android.impresiones.CuantasImpresionesDto? = withContext(hilo) {
-        conLlave("Las impresiones no contestaron") { a -> cliente.cuantasImpresiones(a.direccion, a.llave, a.caja.id) }
+        conLlave("Las impresiones no contestaron") { a -> cliente.cuantasImpresiones(a.destino, a.llave, a.caja.id) }
     }
 
     override suspend fun miniatura(tarjeta: mx.papeleriapos.android.impresiones.TarjetaImpresion): ByteArray? = withContext(hilo) {
         val ruta = tarjeta.delModulo ?: tarjeta.deControlPrint?.let { "control-print/$it" } ?: return@withContext null
-        conLlave("La miniatura no contestó") { a -> cliente.miniaturaDeImpresion(a.direccion, a.llave, a.caja.id, ruta) }
+        conLlave("La miniatura no contestó") { a -> cliente.miniaturaDeImpresion(a.destino, a.llave, a.caja.id, ruta) }
     }
 
     // ---- La foto del producto ----
 
     override suspend fun ponerFoto(varianteId: String, jpeg: ByteArray): FotoGuardadaDto = withContext(hilo) {
         val solicitud = SolicitudFoto(okio.ByteString.of(*jpeg).base64())
-        val guardada = conLlave("Guardar la foto no contestó") { a -> cliente.ponerFoto(a.direccion, a.llave, varianteId, solicitud) }
+        val guardada = conLlave("Guardar la foto no contestó") { a -> cliente.ponerFoto(a.destino, a.llave, varianteId, solicitud) }
         // La copia ya lo dice, sin esperar al latido (que traerá lo mismo).
         _copia.value?.let { publicar(it.conFoto(varianteId, guardada.huella)) }
         guardada
     }
 
     override suspend fun quitarFoto(varianteId: String) = withContext(hilo) {
-        conLlave("Quitar la foto no contestó") { a -> cliente.quitarFoto(a.direccion, a.llave, varianteId) }
+        conLlave("Quitar la foto no contestó") { a -> cliente.quitarFoto(a.destino, a.llave, varianteId) }
         _copia.value?.let { c -> c.sinFoto(varianteId).takeIf { it !== c }?.let(::publicar) }
         Unit
     }
 
     override suspend fun bajarFoto(varianteId: String): ByteArray? = withContext(hilo) {
-        conLlave("Bajar la foto no contestó") { a -> cliente.bajarFoto(a.direccion, a.llave, varianteId) }
+        conLlave("Bajar la foto no contestó") { a -> cliente.bajarFoto(a.destino, a.llave, varianteId) }
     }
 
     // ---- Cobrar en el celular ----
 
     /** Lo que costaría el ticket con los precios y las promociones de hoy del servicio; no cobra nada. */
     override suspend fun cotizar(solicitud: SolicitudCotizar): CotizacionDto = withContext(hilo) {
-        conLlave("Cotizar el ticket no contestó") { a -> cliente.cotizar(a.direccion, a.llave, a.caja.id, solicitud) }
+        conLlave("Cotizar el ticket no contestó") { a -> cliente.cotizar(a.destino, a.llave, a.caja.id, solicitud) }
     }
 
     /** Cobra el ticket: entra al turno abierto de una caja de la sucursal. El mismo Id otra vez no cobra dos veces. */
     override suspend fun cobrar(solicitud: SolicitudCobrar): VentaCobradaDto = withContext(hilo) {
-        conLlave("Cobrar el ticket no contestó") { a -> cliente.cobrar(a.direccion, a.llave, a.caja.id, solicitud) }
+        conLlave("Cobrar el ticket no contestó") { a -> cliente.cobrar(a.destino, a.llave, a.caja.id, solicitud) }
     }
 
     override suspend fun imprimir(ventaId: String, solicitud: SolicitudImprimir): ImpresionDto = withContext(hilo) {
-        conLlave("Pedir el ticket no contestó") { a -> cliente.imprimirVenta(a.direccion, a.llave, a.caja.id, ventaId, solicitud) }
+        conLlave("Pedir el ticket no contestó") { a -> cliente.imprimirVenta(a.destino, a.llave, a.caja.id, ventaId, solicitud) }
     }
 
     override suspend fun estadoDelCobro(id: String): EstadoDelCobroDto = withContext(hilo) {
-        conLlave("Preguntar por el cobro no contestó") { a -> cliente.estadoDelCobro(a.direccion, a.llave, a.caja.id, id) }
+        conLlave("Preguntar por el cobro no contestó") { a -> cliente.estadoDelCobro(a.destino, a.llave, a.caja.id, id) }
     }
 
     /**
@@ -644,9 +822,13 @@ class Conexion(
         val gen = generacion
         if (sinComprobar) {
             a = when (comprobar(a)) {
-                Comprobacion.PROBADA -> a
+                Comprobacion.PROBADA -> alta ?: throw NoSeMando(SIN_ALTA_PARA_MANDAR)
                 Comprobacion.NO_CONTESTA -> throw noContesto(a, que, fallaDeIdentidad)
                 Comprobacion.OTRO -> reencontrar(a, gen) ?: throw NoSeMando("No se encontró la caja principal en esta red: revisa que esté encendida, con Papelería POS abierto.", sinRed = true)
+                Comprobacion.NO_LA_CONOCE -> {
+                    if (gen == generacion) olvidarAlta(SIN_ACCESO)
+                    throw NoSeMando("La caja principal ya no reconoce este celular: revisa Ajustes › La conexión.", ErrorDelPos.CAJA_SIN_ALTA)
+                }
             }
             if (gen != generacion) throw NoSeMando(SIN_ALTA_PARA_MANDAR)
             sinComprobar = false
@@ -676,30 +858,57 @@ class Conexion(
     /** Las cajas principales que contestan en la red (puede haber una de prueba): el dueño elige o escribe la IP. */
     suspend fun buscarCajas(): List<Direccion> = descubrir()
 
-    /** `GET /api/estado` sin llave: si en esa dirección hay un POS y si da de alta (no es «La única caja» ni una tienda nueva). */
-    suspend fun revisar(direccion: Direccion): EstadoServicioDto {
-        val e = cliente.estado(direccion)
-        if (e.servicio != SERVICIO) throw IOException("Ahí no contesta el POS.")
-        return e
+    /**
+     * El primer paso del alta, siempre por TLS (decisión 1 del POS, «El alta de una caja o un celular nuevo»; `AltaCifrada` de la
+     * caja): en la IP de [direccion] y [puertoCifrado], `api/estado` sin llave dice si ahí hay un POS y si da de alta, y la llave del
+     * certificado de ese saludo es la que se fija para el usuario y el PIN. Todavía no hay llave guardada con qué compararla: el
+     * dueño compara su huella larga ([AltaAbierta.huella]) con la de Configuración › Cajas de la caja principal antes de escribir
+     * su PIN. Un alta nunca baja a HTTP: si la red cifrada no contesta y por HTTP sí hay un POS, es uno de antes ([NoSeMando]).
+     */
+    suspend fun abrirAlta(direccion: Direccion, puertoCifrado: Int = RedLocal.PUERTO_CIFRADO): AltaAbierta {
+        val contesto = try {
+            cliente.abrirAlta(direccion.ip, puertoCifrado)
+        } catch (e: IOException) {
+            // ¿Un POS que todavía no habla cifrado? Por HTTP solo se le pregunta qué es, sin nada secreto.
+            val deAntes = try {
+                cliente.estado(direccion).servicio == SERVICIO
+            } catch (x: CancellationException) {
+                throw x
+            } catch (x: Exception) {
+                false
+            }
+            if (deAntes) throw NoSeMando(PRINCIPAL_SIN_CIFRAR, codigo = "sin-red-cifrada")
+            throw e
+        }
+        if (contesto.estado.servicio != SERVICIO) throw IOException("Ahí no contesta el POS.")
+        return AltaAbierta(direccion, puertoCifrado, contesto.llaveVista, contesto.estado)
     }
 
-    /** Las sucursales con sus cajas, con el usuario y el PIN de quien da de alta (el servicio dice si no puede). */
-    suspend fun opcionesDeAlta(direccion: Direccion, usuario: String, pin: String): List<SucursalAltaDto> =
-        cliente.opcionesDeAlta(direccion, usuario.trim(), pin.trim())
+    /**
+     * Las sucursales con sus cajas, con el usuario y el PIN de quien da de alta (el servicio dice si no puede), por TLS con la
+     * llave que se vio al abrir el alta.
+     */
+    suspend fun opcionesDeAlta(abierta: AltaAbierta, usuario: String, pin: String): List<SucursalAltaDto> =
+        cliente.opcionesDeAlta(abierta.cifrada, usuario.trim(), pin.trim())
 
     /**
      * Da de alta este celular como una caja nueva de [sucursalId] y guarda su llave; después baja la copia. [nombre] y
-     * [serie] como los pide la caja de Windows (la serie, de 1 a 3 letras; nunca se usa: el celular no vende).
+     * [serie] como los pide la caja de Windows (la serie, de 1 a 3 letras; nunca se usa: el celular no vende). Por TLS con la
+     * llave que se vio al abrir el alta: la del servicio que llega en la respuesta tiene que ser esa, o no se guarda nada
+     * ([ClienteCaja.darDeAlta]). La llave de este celular nace de la forma nueva: desde ahora solo habla por TLS.
      */
-    suspend fun darDeAlta(direccion: Direccion, usuario: String, pin: String, sucursalId: String, nombre: String, serie: String): Alta {
+    suspend fun darDeAlta(abierta: AltaAbierta, usuario: String, pin: String, sucursalId: String, nombre: String, serie: String): Alta {
         val desde = cronometro()
         val respuesta = cliente.darDeAlta(
-            direccion,
+            abierta.cifrada,
             SolicitudAltaCaja(usuario.trim(), pin.trim(), sucursalId, cajaId = null, nombre = nombre.trim(), serie = serie.trim().uppercase(), equipo = equipo),
         )
         // El alta ya habló con el servicio: la red se sabe desde ahora, sin esperar al primer latido (30 s).
         val red = if (cronometro() - desde >= MS_LENTA) Red.LENTA else Red.BUENA
-        val nueva = Alta(direccion, respuesta.caja, equipo, usuario.trim(), respuesta.llave, respuesta.llaveDelServicio, reloj())
+        val nueva = Alta(
+            abierta.direccion, respuesta.caja, equipo, usuario.trim(), respuesta.llave, abierta.llaveVista, reloj(),
+            puertoCifrado = abierta.puertoCifrado, llaveNueva = true, yaHabloTls = true,
+        )
         withContext(hilo) {
             leerSiFalta()
             // Otra sucursal (o la misma con otra caja): las altas que ya había se quedan, con sus copias.
@@ -777,6 +986,9 @@ class Conexion(
         const val POS_SIN_IMPRESIONES = "Esta caja principal todavía no le da las impresiones al celular: agrégalas en la caja con F2."
 
         const val SIN_ALTA_PARA_MANDAR = "Este celular no está dado de alta: dalo de alta en Ajustes › La conexión."
+
+        /** Al dar de alta, si la caja principal no contesta cifrado pero sí por HTTP (`AltaCifrada.SinCifrar` de la caja). */
+        const val PRINCIPAL_SIN_CIFRAR = "La caja principal no contesta por la red cifrada. Actualízala primero: el alta de un celular ya solo va cifrada."
         const val SIN_ACCESO = "Este celular ya no tiene acceso: la caja le quitó la llave. Para volver a usarlo, se da de alta otra vez."
 
         @Volatile private var proceso: Conexion? = null

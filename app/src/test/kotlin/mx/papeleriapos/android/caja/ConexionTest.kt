@@ -26,9 +26,9 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * La conexión con una caja principal de mentira ([MockWebServer]): el alta baja la copia, el latido pide los cambios
- * solo cuando hay, un 401 «caja-sin-alta» borra todo, y si la caja principal cambia de IP se vuelve a encontrar solo
- * cuando prueba quién es.
+ * La conexión con una caja principal de mentira ([MockWebServer]) que ya habla TLS con su certificado: el alta baja la copia,
+ * el latido pide los cambios solo cuando hay, un 401 «caja-sin-alta» borra todo, y si la caja principal cambia de IP se vuelve
+ * a encontrar solo cuando prueba quién es (identidad versión 2). Cada «PC» es una IP de la interfaz local ([maquina]).
  */
 @RunWith(AndroidJUnit4::class)
 class ConexionTest {
@@ -80,7 +80,7 @@ class ConexionTest {
                     """{"servicio":"Papelería POS","version":"1.0","sucursales":["Matriz"],"versionDatos":$versionDatos,"versionExistencias":$versionExistencias,"base":"0190c5a2-0000-7000-8000-00000000ba5e","formatoCopia":5}""",
                 )
                 ruta == "/api/alta/opciones" -> MockResponse().setBody("""[{"id":"s1","nombre":"Matriz","cajas":[{"id":"c1","nombre":"Caja 1","serie":"A","equipo":"PC"}]}]""")
-                ruta == "/api/alta" -> MockResponse().setBody(
+                ruta == "/api/alta?tipo=celular" -> MockResponse().setBody(
                     """{"caja":{"id":"$cajaId","nombre":"Celular de Luis","serie":"CEL","sucursalId":"s1","sucursal":"Matriz","equipo":"Prueba"},"llave":"${servicio.llaveDeLaCaja}","llaveDelServicio":"${servicio.llavePublica}"}""",
                 )
                 ruta.endsWith("/para-mandar") -> MockResponse().setBody(
@@ -94,11 +94,7 @@ class ConexionTest {
                 request.method == "POST" && ruta.endsWith("/cobrar") -> respuestaCobrar ?: MockResponse().setResponseCode(404)
                 ruta.endsWith("/paquete") -> MockResponse().setBody(CopiaTest.textoDelPaquete())
                 ruta.contains("/cambios") -> MockResponse().setBody(cambios)
-                ruta.startsWith("/api/identidad") -> {
-                    val reto = ruta.substringAfter("reto=")
-                    val r = firma.identidad(cajaId, reto, direccionDelServidor())
-                    MockResponse().setBody(JsonDelPos.encodeToString(IdentidadServicioDto.serializer(), r))
-                }
+                ruta.startsWith("/api/identidad") -> firma.contestarIdentidad(ruta, cajaId, direccionDelServidor())
                 else -> MockResponse().setResponseCode(404).setBody("""{"mensaje":"No está."}""")
             }
         }
@@ -113,8 +109,8 @@ class ConexionTest {
     @Before
     fun arrancar() {
         principal.dispatcher = despachador(servicio) { direccion }
-        principal.start()
-        direccion = Direccion("127.0.0.1", principal.port)
+        servicio.usarTls(principal)
+        direccion = arrancarEn(principal, 1)
         conexion = Conexion(
             almacenAlta, almacenCopia, ClienteCaja(msRespuesta = 2_000), equipo = "Prueba",
             descubrir = { encontradas }, reloj = { 1_000L }, cronometro = { 0L }, hilo = Dispatchers.Unconfined, leerRed = { red },
@@ -130,7 +126,10 @@ class ConexionTest {
     private fun <T> espera(bloque: suspend () -> T): T = runBlocking { withTimeout(10_000) { bloque() } }
 
     private fun darDeAlta(): Alta = espera {
-        val alta = conexion.darDeAlta(direccion, "luis", "1234", "s1", "Celular de Luis", "CEL")
+        // Por TLS: el dueño ya comparó la huella de lo que se vio con la de la caja principal.
+        val abierta = conexion.abrirAlta(direccion, principal.port)
+        assertEquals(HuellaLarga.de(servicio.llavePublica), abierta.huella)
+        val alta = conexion.darDeAlta(abierta, "luis", "1234", "s1", "Celular de Luis", "CEL")
         conexion.copia.filterNotNull().first()
         // La copia sale antes de que la descarga, en su hilo, anote lo demás (el resumen, la red y que ya no está bajando): con la
         // PC cargada, la prueba alcanzaba a leer el estado a la mitad (estado.copia vacía, NullPointerException, 2026-12-03).
@@ -154,6 +153,8 @@ class ConexionTest {
         assertEquals(servicio.llaveDeLaCaja, alta.llave)
         assertEquals(servicio.llavePublica, alta.llaveDelServicio)
         assertEquals("luis", alta.usuario)
+        assertTrue("Una llave dada por TLS ya es nueva y no baja a HTTP", alta.llaveNueva && alta.yaHabloTls && alta.porTls)
+        assertEquals(principal.port, alta.puertoCifrado)
         assertEquals(alta, almacenAlta.leer())
         val estado = conexion.estado.value
         assertEquals(6, estado.copia!!.variantes)
@@ -313,10 +314,11 @@ class ConexionTest {
         val llavesDeLaImpostora = ArrayList<String>()
         mudada.dispatcher = despachador(servicio) { direccionMudada }
         impostora.dispatcher = despachador(otraPc, llavesDeLaImpostora) { direccionImpostora }
-        mudada.start()
-        impostora.start()
-        direccionMudada = Direccion("127.0.0.1", mudada.port)
-        direccionImpostora = Direccion("127.0.0.1", impostora.port)
+        servicio.usarTls(mudada)
+        otraPc.usarTls(impostora)
+        // Otras PC, con el mismo puerto TLS.
+        direccionMudada = arrancarEn(mudada, 2, principal.port)
+        direccionImpostora = arrancarEn(impostora, 3, principal.port)
         principal.shutdown()
         try {
             encontradas = listOf(direccionImpostora, direccionMudada)

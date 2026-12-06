@@ -31,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,6 +68,8 @@ fun PantallaConexion(vm: ConexionViewModel = viewModel()) {
             buscar = vm::buscar,
             escribirIp = vm::escribirIp,
             elegir = vm::elegir,
+            confirmarHuella = vm::confirmarHuella,
+            huellaNoCoincide = vm::huellaNoCoincide,
             escribirUsuario = vm::escribirUsuario,
             escribirPin = vm::escribirPin,
             identificarse = vm::identificarse,
@@ -87,6 +90,10 @@ class AccionesAlta(
     val buscar: () -> Unit = {},
     val escribirIp: (String) -> Unit = {},
     val elegir: (Direccion?) -> Unit = {},
+    /** La huella larga que enseña el celular es la misma que la de la caja principal: se habilita el PIN. */
+    val confirmarHuella: () -> Unit = {},
+    /** No es la misma: de regreso, sin mandar nada. */
+    val huellaNoCoincide: () -> Unit = {},
     val escribirUsuario: (String) -> Unit = {},
     val escribirPin: (String) -> Unit = {},
     val identificarse: () -> Unit = {},
@@ -159,6 +166,27 @@ private fun Conectada(alta: Alta, estado: EstadoConexion) {
     )
     if (estado.red == Red.CAIDA) estado.causa?.let { Aviso(it, "conexion-causa") }
     estado.ultimaVez?.let { FilaDato("Contestó", Fechas.hora(it)) }
+    // La red cifrada (auditoría 2, A6-12): cómo se habla con la caja principal y la huella de la llave que se guardó, para
+    // compararla con la de Configuración › Cajas de la caja principal en la visita (decisión 2 del POS, c).
+    val huella = HuellaLarga.de(alta.llaveDelServicio)
+    FilaDato(
+        "Cifrado",
+        when {
+            alta.porTls -> "Sí, solo con la llave de la caja principal"
+            huella == null -> "No"
+            estado.sinCifrar -> "No: la caja principal todavía no habla cifrado"
+            else -> "Todavía no"
+        },
+    )
+    FilaDato("Huella de la caja principal", huella ?: "Sin guardar")
+    when {
+        huella == null -> Aviso(
+            "Este celular se dio de alta antes de que la caja principal tuviera llave: no tiene con qué reconocerla por la red " +
+                "cifrada. Dalo de alta otra vez.",
+            "conexion-sin-llave",
+        )
+        !alta.porTls && estado.sinCifrar -> Aviso("Sin cifrar: actualiza la caja principal.", "conexion-sin-cifrar")
+    }
     Nota("La app le avisa cada 30 segundos mientras está abierta; nunca en segundo plano. Sin red, Precio y Buscar siguen con la copia.")
 
     TituloSeccion("Este celular")
@@ -314,12 +342,28 @@ private fun PasoBuscar(p: PasoAlta.Buscar, acciones: AccionesAlta) {
 @Composable
 private fun PasoPin(p: PasoAlta.Pin, acciones: AccionesAlta) {
     Text("2. Quién da de alta", style = MaterialTheme.typography.titleMedium)
-    Nota("El POS en ${p.direccion}${if (p.version.isNotBlank()) " (versión ${p.version})" else ""}. Tu usuario y tu PIN del POS, con «Dar de alta y quitar cajas». El PIN no se guarda en el celular.")
+    Nota(
+        "El POS en ${p.direccion}${if (p.version.isNotBlank()) " (versión ${p.version})" else ""}, por la red cifrada. Antes de tu PIN, " +
+            "compara esta huella con la de la caja principal (Configuración › Cajas): tienen que ser iguales, letra por letra.",
+    )
+    Text(
+        p.abierta.huella,
+        style = MaterialTheme.typography.headlineSmall,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier.padding(vertical = 8.dp).testTag("alta-huella"),
+    )
+    if (!p.huellaConfirmada) {
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = acciones.huellaNoCoincide, modifier = Modifier.heightIn(min = ALTO_TOCABLE).testTag("huella-no")) { Text("No coincide") }
+            Button(onClick = acciones.confirmarHuella, modifier = Modifier.weight(1f).heightIn(min = ALTO_TOCABLE).testTag("huella-si")) { Text("Sí coincide") }
+        }
+    }
+    Nota("Tu usuario y tu PIN del POS, con «Dar de alta y quitar cajas». Van cifrados, solo a esa caja principal. El PIN no se guarda en el celular.")
     OutlinedTextField(
         value = p.usuario,
         onValueChange = acciones.escribirUsuario,
         singleLine = true,
-        enabled = !p.trabajando,
+        enabled = p.huellaConfirmada && !p.trabajando,
         label = { Text("Usuario") },
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("alta-usuario"),
     )
@@ -327,13 +371,13 @@ private fun PasoPin(p: PasoAlta.Pin, acciones: AccionesAlta) {
         value = p.pin,
         onValueChange = acciones.escribirPin,
         singleLine = true,
-        enabled = !p.trabajando,
+        enabled = p.huellaConfirmada && !p.trabajando,
         label = { Text("PIN") },
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("alta-pin"),
     )
-    Botones(p.trabajando, "Continuar", acciones.identificarse, acciones.atras, "alta-continuar")
+    Botones(p.trabajando, "Continuar", acciones.identificarse, acciones.atras, "alta-continuar", habilitado = p.huellaConfirmada)
     p.error?.let { Aviso(it) }
 }
 
@@ -369,11 +413,12 @@ private fun PasoDatos(p: PasoAlta.Datos, acciones: AccionesAlta) {
     p.error?.let { Aviso(it) }
 }
 
+/** [habilitado] falso: seguir todavía no se puede (el PIN sin la huella comparada); «Atrás», sí. */
 @Composable
-private fun Botones(trabajando: Boolean, texto: String, alSeguir: () -> Unit, alRegresar: () -> Unit, etiqueta: String) {
+private fun Botones(trabajando: Boolean, texto: String, alSeguir: () -> Unit, alRegresar: () -> Unit, etiqueta: String, habilitado: Boolean = true) {
     Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = alRegresar, enabled = !trabajando, modifier = Modifier.heightIn(min = ALTO_TOCABLE)) { Text("Atrás") }
-        Button(onClick = alSeguir, enabled = !trabajando, modifier = Modifier.weight(1f).heightIn(min = ALTO_TOCABLE).testTag(etiqueta)) {
+        Button(onClick = alSeguir, enabled = !trabajando && habilitado, modifier = Modifier.weight(1f).heightIn(min = ALTO_TOCABLE).testTag(etiqueta)) {
             if (trabajando) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(texto)
         }
     }

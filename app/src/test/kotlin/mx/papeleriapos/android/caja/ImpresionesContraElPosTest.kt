@@ -46,8 +46,9 @@ class ImpresionesContraElPosTest {
         val app: Context = ApplicationProvider.getApplicationContext()
         val prefs = app.getSharedPreferences("conexion-impresiones-${System.nanoTime()}", Context.MODE_PRIVATE)
         val c = Conexion(AlmacenAlta(prefs, Cifrador.Transparente), AlmacenCopia(File(app.cacheDir, "copia-imp-${System.nanoTime()}")), ClienteCaja(), "Prueba JVM", hilo = Dispatchers.Unconfined)
-        val s = c.opcionesDeAlta(d, "dueno", "3333")[0]
-        val alta = c.darDeAlta(d, "dueno", "3333", s.id, "Celular de prueba", Conexion.seriePropuesta(s.cajas))
+        val abierta = c.abrirAlta(d, puertoCifradoDe(d))
+        val s = c.opcionesDeAlta(abierta, "dueno", "3333")[0]
+        val alta = c.darDeAlta(abierta, "dueno", "3333", s.id, "Celular de prueba", Conexion.seriePropuesta(s.cajas))
 
         // Leer: sin costos, con su firma; con la misma firma, 204.
         val lista = c.impresionesPorCobrar()!!
@@ -118,8 +119,9 @@ class ImpresionesContraElPosTest {
         val app: Context = ApplicationProvider.getApplicationContext()
         val prefs = app.getSharedPreferences("conexion-mandar-imp-${System.nanoTime()}", Context.MODE_PRIVATE)
         val c = Conexion(AlmacenAlta(prefs, Cifrador.Transparente), AlmacenCopia(File(app.cacheDir, "copia-mandar-${System.nanoTime()}")), ClienteCaja(), "Prueba JVM", hilo = Dispatchers.Unconfined)
-        val s = c.opcionesDeAlta(d, "dueno", "3333")[0]
-        val alta = c.darDeAlta(d, "dueno", "3333", s.id, "Celular que manda", Conexion.seriePropuesta(s.cajas))
+        val abierta = c.abrirAlta(d, puertoCifradoDe(d))
+        val s = c.opcionesDeAlta(abierta, "dueno", "3333")[0]
+        val alta = c.darDeAlta(abierta, "dueno", "3333", s.id, "Celular que manda", Conexion.seriePropuesta(s.cajas))
         val tarjeta = Impresiones.tarjetas(c.impresionesPorCobrar()!!).firstOrNull { it.seElige && it.delModulo != null }
         assumeTrue("Ya no quedan impresiones por cobrar en esa base", tarjeta != null)
         tarjeta!!
