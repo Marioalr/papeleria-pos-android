@@ -240,6 +240,10 @@ class CatalogoDeProductos private constructor(
     fun porLectura(normalizado: String, simbologia: Simbologia): Producto? =
         clavesDe(normalizado, simbologia).singleOrNull()?.let { porClave[it] }
 
+    /** Todos los productos de lo escaneado (ninguno, uno o varios), con la misma regla de UPC y EAN que [porLectura]. */
+    fun productosDe(normalizado: String, simbologia: Simbologia): List<Producto> =
+        clavesDe(normalizado, simbologia).mapNotNull { porClave[it] }
+
     /** Si lo escaneado da con más de un producto (dos productos con el mismo código): no se adivina, se busca por nombre. */
     fun deVarios(normalizado: String, simbologia: Simbologia): Boolean = clavesDe(normalizado, simbologia).size > 1
 
