@@ -26,6 +26,20 @@ Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más
   - La primera conexión cifrada espera hasta 15 segundos el saludo, porque la caja principal tarda más en la primera. El
     registro anota cuánto tardaron la primera y la segunda.
 
+## 0.5.12 (sin publicar)
+
+- **Se escanea dentro de «Fotos de productos»** ([docs/propuesta-fotos-escanear.md](docs/propuesta-fotos-escanear.md);
+  la pidió el dueño y la aprobó la revisión).
+  - Arriba va el visor del escáner y abajo la lista de siempre. El código leído abre la ficha de su producto (el de un
+    paquete, la de su producto), aunque ya tenga foto. Ya no hace falta escanearlo en la venta y quitarlo del ticket.
+  - Un código de varios productos enseña solo esos para elegir uno; el que no está en la copia lo dice y no abre nada.
+  - Lo leído en Fotos nunca entra al ticket ni al conteo: Fotos tiene su propio escáner.
+  - Al regresar de la ficha, el visor vuelve a escanear; el producto que se acaba de fotografiar no se vuelve a abrir
+    solo mientras siga a la vista.
+  - Con el buscador enfocado (el teclado arriba) el visor se esconde; con la letra grande se achica para dejar lugar a la
+    lista.
+  - La cámara se enciende al abrir Fotos y al volver de cada ficha.
+
 ## 0.5.11 (sin publicar)
 
 - **El efectivo se cobra exacto, como en la caja** (dueño, 2026-12-05: lo único que se redondea son las impresiones).

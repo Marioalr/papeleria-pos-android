@@ -47,6 +47,8 @@ import mx.papeleriapos.android.caja.Conexion
 import mx.papeleriapos.android.caja.PantallaConexion
 import mx.papeleriapos.android.fotos.AlmacenFotos
 import mx.papeleriapos.android.fotos.Fotos
+import mx.papeleriapos.android.fotos.EscaneoEnFotos
+import mx.papeleriapos.android.fotos.FotosViewModel
 import mx.papeleriapos.android.fotos.PantallaFotos
 import mx.papeleriapos.android.entrada.Entrada
 import mx.papeleriapos.android.entrada.PantallaEntrada
@@ -60,6 +62,7 @@ import mx.papeleriapos.escaner.Fase
 import mx.papeleriapos.escaner.camara.ARCHIVO_APERTURA
 import mx.papeleriapos.escaner.ui.LocalAlVisorListo
 import mx.papeleriapos.escaner.ui.LocalSoloVisor
+import mx.papeleriapos.escaner.ui.PantallaEscaner
 import java.util.Locale
 
 /**
@@ -102,6 +105,11 @@ fun AppEscaner(
     vm: EscanerViewModel = viewModel(),
     banco: BancoViewModel = viewModel(),
     estres: EstresViewModel = viewModel(),
+    /**
+     * El escáner de «Fotos de productos», con su controlador propio; las pruebas pasan uno de muestra. null: se crea al
+     * abrir Fotos, nunca al abrir la app (revisión R1).
+     */
+    fotosVm: FotosViewModel? = null,
     alCambiarDestino: (Destino) -> Unit = {},
     /** Volver a pedir la huella desde el velo de entrada; null en las pruebas. */
     alPedirEntrar: (() -> Unit)? = null,
@@ -169,7 +177,7 @@ fun AppEscaner(
                             destino = it
                         })
                         Destino.ACTUALIZAR -> PantallaActualizar()
-                        Destino.FOTOS -> FotosDeProductos(vm)
+                        Destino.FOTOS -> FotosDeProductos(vm, fotosVm ?: viewModel())
                         Destino.COBROS -> LoQueCobre(vm)
                         Destino.CONTEOS -> mx.papeleriapos.android.principal.PantallaConteos(Conexion.del(LocalContext.current.applicationContext))
                         Destino.CONEXION -> PantallaConexion()
@@ -195,7 +203,7 @@ private fun LoQueCobre(vm: EscanerViewModel) {
 
 /** «Fotos de productos»: la copia de la caja, lo último escaneado en la venta y las fotos guardadas en el celular. */
 @Composable
-private fun FotosDeProductos(vm: EscanerViewModel) {
+private fun FotosDeProductos(vm: EscanerViewModel, fotosVm: FotosViewModel) {
     val contexto = LocalContext.current.applicationContext
     val conexion = remember(contexto) { Conexion.del(contexto) }
     val copia by conexion.copia.collectAsStateWithLifecycle()
@@ -203,7 +211,14 @@ private fun FotosDeProductos(vm: EscanerViewModel) {
     val ticket by vm.venta.collectAsStateWithLifecycle()
     val catalogo by vm.piso.catalogo.collectAsStateWithLifecycle()
     val ultimo = ticket.actual?.let { catalogo?.de(it)?.cobro?.presentacion?.varianteId }
-    PantallaFotos(copia, ultimo, fotos)
+    // Su propio escáner (docs/propuesta-fotos-escanear.md, C1): lo leído aquí va solo a Fotos. Al salir suelta la cámara.
+    // El controlador se crea aquí, al abrir Fotos, con los ajustes de ahora, y se suelta al salir (R1).
+    val controlador = remember(fotosVm) { fotosVm.encender() }
+    DisposableEffect(fotosVm) { onDispose { fotosVm.soltar() } }
+    val escaneo = remember(fotosVm, controlador) {
+        EscaneoEnFotos(fotosVm.lectura, fotosVm::atendida, fotosVm::fichaCerrada) { m -> CicloPropio { PantallaEscaner(controlador, m) } }
+    }
+    PantallaFotos(copia, ultimo, fotos, escaneo = escaneo)
 }
 
 /**

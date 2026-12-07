@@ -104,10 +104,14 @@ import kotlin.math.min
  * ([CicloCamara] lo copia) se detenga, y al volver la cámara reabre sin volver a enlazar.
  *
  * Se usa desde el hilo principal. El análisis corre en un hilo propio ([Analizador]).
+ *
+ * @param pantallaInicial con qué nombre guarda [abrir] la proporción del visor: cada pantalla con su controlador propio
+ *   (Fotos, el escaneo rápido) tiene la suya, para no pisar la de la principal, con la que se enlaza temprano.
  */
 class ControladorCamara(
     contexto: Context,
     configInicial: ConfigEscaner = ConfigEscaner(),
+    pantallaInicial: String = PANTALLA_PRINCIPAL,
 ) : ControladorEscaner {
     private val app = contexto.applicationContext
     private val memoria = MemoriaApertura(app)
@@ -159,7 +163,7 @@ class ControladorCamara(
     private var enlazada: Proporcion? = null
     private var rotacionEnlazada = -1
     /** Con qué nombre se guarda la proporción del visor (cada pantalla tiene la suya). */
-    private var pantalla = PANTALLA_PRINCIPAL
+    private var pantalla = pantallaInicial
 
     /** Ya pidieron abrir (y no se ha cerrado): con el permiso o al reanudar se enlaza. */
     private var pedidoAbrir = false
@@ -1099,6 +1103,8 @@ class ControladorCamara(
         const val PANTALLA_PRINCIPAL = "principal"
         /** El escaneo rápido (sobre la pantalla de bloqueo): visor a pantalla completa. */
         const val PANTALLA_RAPIDA = "rapida"
+        /** «Fotos de productos»: el visor arriba de la lista, con su controlador propio. */
+        const val PANTALLA_FOTOS = "fotos"
 
         /**
          * Lo que se espera a que el tamaño del visor se asiente antes de volver a enlazar con otra proporción: en gama

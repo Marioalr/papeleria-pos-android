@@ -447,6 +447,21 @@ arrancar el servicio y abrir un turno en la Caja 1 con curl):
 - A mano: Buscar un producto, «Cobrar», elegir el billete y «Cobrar»; debe salir «Cobrado» con el cambio y el folio de la
   serie de la Caja 1. La venta sale en «Ventas del día» de esa caja.
 
+### Escanear en Fotos de productos (0.5.12)
+
+- **JVM:** `--tests '*EscanearEnFotosTest' --tests '*FotosViewModelTest' --tests '*PantallaFotosEscanearTest'`. Revisan:
+  - qué ficha abre cada código (el de un paquete, la de su producto; el UPC con su cero; el de varios productos);
+  - que lo que no está, o está en el catálogo pero no en la lista, no abra nada;
+  - que la ficha recién cerrada no se reabra hasta que su código sale de la vista;
+  - que el visor guarde su proporción como `fotos` y no como `principal`;
+  - que escanear en Fotos no toque el ticket ni el conteo;
+  - el visor arriba, el teclado y la letra grande.
+- **En el emulador,** con un cartel de un código de la base de prueba como cámara (dado de alta contra ella):
+  1. Este celular › Fotos de productos: arriba sale el visor y lee el código.
+  2. Se abre la ficha de su producto. «Regresar a la lista».
+  3. Con el cartel siempre a la vista, la ficha no se vuelve a abrir.
+  4. En la venta, el ticket quedó como estaba.
+
 ## Estrés
 
 Ajustes › Herramientas de medición › **Pruebas de estrés** corre sobre la cámara real y dice si cada prueba pasa, con
