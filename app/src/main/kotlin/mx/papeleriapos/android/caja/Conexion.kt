@@ -597,8 +597,13 @@ class Conexion(
                     // Ya sirve: el servicio la estrenó y aquí no se alcanzó a guardar.
                     return Prueba.Es(estrenada(actual.copy(direccion = d), pendiente), sinCifrar = false)
                 } catch (e: ErrorDelPos) {
-                    // No sirve: el servicio no la conoce. Otra vez, con una nueva.
+                    // Contestó por TLS con su llave: es la caja principal, y ya habló cifrado.
                     hablo()
+                    // Solo si no la conoce (401 caja-sin-alta) se empieza otra vez, con una nueva. Con cualquier otra respuesta (arranca,
+                    // está ocupado, algo que no se entiende) la pendiente se queda y se pregunta en el siguiente latido (revisión de la
+                    // app #47, C1): si el servicio ya la estrenó y se perdió la respuesta, es la única que sirve, y cambiarla mandaría el
+                    // primer paso con la de antes, que ya murió, y el celular se quedaría sin alta.
+                    if (!e.sinAlta) return Prueba.NoContesta
                 }
             }
             val nueva = LlaveCaja.nueva()
@@ -615,8 +620,8 @@ class Conexion(
         } catch (e: ErrorDelPos) {
             // Contestó por TLS con su llave: es la caja principal, y ya habló cifrado.
             hablo()
-            // Un 401: ya no conoce a este celular.
-            if (e.http == 401) return Prueba.NoLaConoce
+            // Ya no conoce a este celular (401 caja-sin-alta): se olvida el alta, lo único de aquí que no se deshace. Otro 401 no.
+            if (e.sinAlta) return Prueba.NoLaConoce
             // No pudo estrenarla ahora (se reinició entre los dos pasos, 409): la de ahora sigue en el servicio, pero por TLS solo
             // sirve para estrenar. Se vuelve a intentar en el siguiente latido; mientras, la copia.
             return Prueba.NoContesta

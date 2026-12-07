@@ -111,6 +111,10 @@ class RedCifradaTest {
         /** Estrena la llave y se corta antes de que llegue la respuesta. */
         @Volatile var cortaAlConfirmar = false
 
+        /** Las veces que la sonda de la llave por estrenar (`api/cajas/equipos`) contesta [sondaContesta], como un servicio que arranca. */
+        @Volatile var sondaFalla = 0
+        @Volatile var sondaContesta: MockResponse = MockResponse().setResponseCode(500)
+
         /** La llave del servicio que dice la respuesta del alta; null: la suya. */
         @Volatile var llaveEnElAlta: String? = null
 
@@ -144,6 +148,10 @@ class RedCifradaTest {
                 val ruta = request.path.orEmpty()
                 val llave = request.getHeader(ClienteCaja.ENCABEZADO_LLAVE)
                 (if (cifrado) porTls else porHttp).add(ruta to llave)
+                if (ruta == "/api/cajas/equipos" && sondaFalla > 0) {
+                    sondaFalla--
+                    return sondaContesta
+                }
                 // El alta ya solo va cifrada (SeguridadCajas.cs).
                 if (!cifrado && ruta.startsWith("/api/alta")) return error(403, "actualiza-este-equipo")
                 val conocida = llave != null && llave == llaveViva
@@ -297,6 +305,54 @@ class RedCifradaTest {
         assertEquals("/api/cajas/equipos", p.rutasConLlave(alta.llave)[1])
         assertTrue(p.porHttp.isEmpty())
     }
+
+    /**
+     * Revisión de la app #47, C1: la confirmación llegó y la pendiente ya es la única que sirve, pero la respuesta se perdió; en el
+     * siguiente latido el servicio contesta mal a la sonda (arranca, está ocupado). Antes cualquier error ahí tiraba la pendiente: el
+     * primer paso con la de antes, que ya murió, daba 401 y se olvidaba el alta. Solo «no la conozco» (401 caja-sin-alta) la tira; si
+     * no, se queda y se pregunta otra vez en el siguiente latido. Lo de 401 caja-sin-alta en la sonda lo revisa «si el servicio pierde la
+     * llave por estrenar».
+     */
+    private fun laPendienteSeQuedaSiLaSondaContesta(respuesta: MockResponse) {
+        val p = Principal(1)
+        guardarAlta(p)
+        p.cortaAlConfirmar = true
+        val c = conexion()
+        espera { c.latir() }
+        assertTrue(p.nueva)
+        assertEquals(p.llaveViva, almacenAlta.leer()!!.llavePorEstrenar)
+
+        // El siguiente latido: la sonda contesta mal una vez.
+        p.cortaAlConfirmar = false
+        p.sondaContesta = respuesta
+        p.sondaFalla = 1
+        espera { c.latir() }
+        val sigue = almacenAlta.leer()
+        assertNotNull("No se olvida el alta", sigue)
+        assertEquals("La pendiente se queda", p.llaveViva, sigue!!.llavePorEstrenar)
+        assertEquals(llaveDeAntes, sigue.llave)
+        assertEquals("Ningún primer paso más", 1, p.rutasConLlave(llaveDeAntes).size)
+        assertNotEquals(Conexion.SIN_ACCESO, c.estado.value.aviso)
+
+        // El siguiente: contesta, y termina con esa misma.
+        espera { c.latir() }
+        espera { c.copia.filterNotNull().first() }
+        val alta = almacenAlta.leer()!!
+        assertEquals(p.llaveViva, alta.llave)
+        assertTrue(alta.llaveNueva)
+        assertNull(alta.llavePorEstrenar)
+        assertEquals("Un solo primer paso", 1, p.rutasConLlave(llaveDeAntes).size)
+        assertEquals("Dos sondas con la pendiente", 2, p.rutasConLlave(alta.llave).count { it == "/api/cajas/equipos" })
+        assertTrue(p.porHttp.isEmpty())
+    }
+
+    @Test
+    fun `si la sonda de la llave por estrenar da 500, la pendiente se queda y se termina con ella en el siguiente latido`() =
+        laPendienteSeQuedaSiLaSondaContesta(MockResponse().setResponseCode(500))
+
+    @Test
+    fun `si la sonda de la llave por estrenar da otro error que no es caja-sin-alta, la pendiente tambien se queda`() =
+        laPendienteSeQuedaSiLaSondaContesta(MockResponse().setResponseCode(401).setBody("""{"mensaje":"No.","codigo":"otra-cosa"}"""))
 
     @Test
     fun `si el servicio ya no conoce al celular, por TLS con su llave, se olvida el alta`() {
