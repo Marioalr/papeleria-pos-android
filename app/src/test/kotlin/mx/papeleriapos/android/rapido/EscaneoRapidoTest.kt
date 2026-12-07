@@ -1,11 +1,11 @@
 package mx.papeleriapos.android.rapido
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Application
 import android.content.Context
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -16,7 +16,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
@@ -242,7 +241,25 @@ class EscaneoRapidoTest {
             .map { it.contentDescription.toString().replace("​", "") }
     }
 
-    /** Los cambios de la semántica salen cada 100 ms (y el primero toma la foto de lo que hay). */
+    /**
+     * TalkBack prendido antes de abrir la pantalla, como en el celular: el AccessibilityManager prendido y con un servicio
+     * habilitado. Así el delegado de accesibilidad de Compose está habilitado desde la primera composición, y esa composición
+     * toma la copia de la semántica contra la que compara cada cambio. Sin esa copia no anuncia nada: un nodo que no está en
+     * ella se salta. Antes la prueba forzaba el delegado por reflexión después de abrir la pantalla; como nada cambiaba antes
+     * de leer, la primera copia la tomaba el primer cuadro después de la lectura, y si los productos ya habían llegado, esa
+     * copia ya traía el anuncio y no salía ninguno (0 anuncios en 30 s en el CI, 2026-11-28, 2026-11-29 y el PR 47).
+     */
+    private fun prenderTalkBack() {
+        val am = app.getSystemService(Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
+        shadowOf(am).setEnabled(true)
+        shadowOf(am).setTouchExplorationEnabled(true)
+        shadowOf(am).setEnabledAccessibilityServiceList(listOf(AccessibilityServiceInfo()))
+    }
+
+    /**
+     * Los cambios de la semántica salen cada 100 ms: esto deja correr el reloj para que salgan los pendientes. La copia con la
+     * que se comparan no la toma el reloj, sino la primera composición con el lector ya prendido ([prenderTalkBack]).
+     */
     private fun dejarQueSalganLosEventos() = repeat(3) {
         compose.mainClock.advanceTimeBy(200)
         idle()
@@ -263,18 +280,8 @@ class EscaneoRapidoTest {
         throw AssertionError("En ${System.currentTimeMillis() - inicio} ms llegaron ${anunciosEnviados().size} anuncios, no $cuantos: ${anunciosEnviados()}")
     }
 
-    @Test
-    fun `cada lectura se anuncia, tambien el mismo producto otra vez`() {
-        val am = app.getSystemService(Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
-        shadowOf(am).setEnabled(true)
-        shadowOf(am).setTouchExplorationEnabled(true)
-        val vm = vm()
-        mostrar(vm)
-        // Lo que ve TalkBack: el proveedor de accesibilidad de Compose, forzado como si el lector estuviera prendido.
-        val v = (compose.onRoot().fetchSemanticsNode().root as ViewRootForTest).view
-        val delegado = v.javaClass.getDeclaredField("composeAccessibilityDelegate").apply { isAccessible = true }.get(v)
-        delegado.javaClass.getMethod("setAccessibilityForceEnabledForTesting\$ui", Boolean::class.javaPrimitiveType).invoke(delegado, true)
-        v.accessibilityNodeProvider
+    /** Con TalkBack prendido desde antes de abrir: el cuaderno, el cuaderno otra vez y uno que no está, cada uno anunciado. */
+    private fun seAnuncianLasTres(vm: EscaneoRapidoViewModel) {
         dejarQueSalganLosEventos()
         val antes = anunciosEnviados().size
         leer(vm, CUADERNO)
@@ -294,6 +301,25 @@ class EscaneoRapidoTest {
         // Lo que se ve no va en una región viva: se oiría dos veces.
         val visto = hasTestTag("rapido-leido") or hasAnyAncestor(hasTestTag("rapido-leido"))
         compose.onNode(visto and SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun `cada lectura se anuncia, tambien el mismo producto otra vez`() {
+        prenderTalkBack()
+        val vm = vm()
+        mostrar(vm)
+        seAnuncianLasTres(vm)
+    }
+
+    @Test
+    fun `con los productos ya listos al leer, la primera lectura tambien se anuncia`() {
+        // El orden que en el CI dejaba sin anuncios a la prueba de arriba: los productos llegan antes del primer cuadro
+        // después de leer. Aquí pasa siempre, sin depender de la carga.
+        prenderTalkBack()
+        val listos = FuenteDeProductos.dePrueba(app)
+        val vm = vm { listos }
+        mostrar(vm)
+        seAnuncianLasTres(vm)
     }
 
     private companion object {
