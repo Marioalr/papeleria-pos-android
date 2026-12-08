@@ -28,16 +28,19 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * El conteo contra un servicio del POS de verdad con la base ficticia, nunca contra la tienda. Solo corre con `POS_URL` y,
- * para aceptarlo del lado de la caja, `POS_CAJA` y `POS_LLAVE_CAJA` (una caja con turno abierto de alguien con «Conteo
- * completo de un departamento»), `POS_ACEPTA` (el id de ese usuario) y `POS_PIN_ACEPTA` (su PIN: desde la red cifrada, aceptar
- * a nombre de alguien pide su sesión, y la caja entra con su ficha, `api/cajas/{id}/sesion`; auditoría 2, 2G, decisión 4):
+ * El conteo contra un servicio del POS de verdad con la base ficticia, nunca contra la tienda. Solo corre con `POS_URL`, con
+ * `POS_USUARIO` y `POS_PIN` (quien da de alta el celular, como en `ContraElPosTest`) y, para aceptarlo del lado de la caja,
+ * `POS_CAJA` y `POS_LLAVE_CAJA` (una caja con turno abierto de alguien con «Conteo completo de un departamento»), `POS_ACEPTA`
+ * (el id de ese usuario) y `POS_PIN_ACEPTA` (su PIN: desde la red cifrada, aceptar a nombre de alguien pide su sesión, y la caja
+ * entra con su ficha, `api/cajas/{id}/sesion`; auditoría 2, 2G, decisión 4):
  *
- * `POS_URL=http://127.0.0.1:5080 POS_CAJA=… POS_LLAVE_CAJA=… POS_ACEPTA=… POS_PIN_ACEPTA=… ./gradlew :app:testDebugUnitTest --tests '*ContarContraElPos*'`
+ * `POS_URL=http://127.0.0.1:5080 POS_USUARIO=… POS_PIN=… POS_CAJA=… POS_LLAVE_CAJA=… POS_ACEPTA=… POS_PIN_ACEPTA=… ./gradlew :app:testDebugUnitTest --tests '*ContarContraElPos*'`
  */
 @RunWith(AndroidJUnit4::class)
 class ContarContraElPosTest {
     private val url = System.getenv("POS_URL")
+    private val usuario = System.getenv("POS_USUARIO")
+    private val pin = System.getenv("POS_PIN")
     private val cajaQueAcepta = System.getenv("POS_CAJA")
     private val llaveDeLaCaja = System.getenv("POS_LLAVE_CAJA")
     private val acepta = System.getenv("POS_ACEPTA")
@@ -46,8 +49,9 @@ class ContarContraElPosTest {
     @Test
     fun `se manda, no se duplica, la caja lo acepta y el celular ve como quedo`() = runBlocking {
         assumeTrue(
-            "Sin POS_URL, POS_CAJA, POS_LLAVE_CAJA, POS_ACEPTA y POS_PIN_ACEPTA no corre",
-            url != null && cajaQueAcepta != null && llaveDeLaCaja != null && acepta != null && pinAcepta != null,
+            "Sin POS_URL, POS_USUARIO, POS_PIN, POS_CAJA, POS_LLAVE_CAJA, POS_ACEPTA y POS_PIN_ACEPTA no corre",
+            url != null && usuario != null && pin != null &&
+                cajaQueAcepta != null && llaveDeLaCaja != null && acepta != null && pinAcepta != null,
         )
         val d = RedLocal.direccionDe(url!!)!!
         val app: Context = ApplicationProvider.getApplicationContext()
@@ -55,8 +59,8 @@ class ContarContraElPosTest {
         val prefs = app.getSharedPreferences("conexion-conteo-${System.nanoTime()}", Context.MODE_PRIVATE)
         val c = Conexion(AlmacenAlta(prefs, Cifrador.Transparente), AlmacenCopia(carpeta), ClienteCaja(), "Prueba JVM", hilo = Dispatchers.Unconfined)
         val abierta = c.abrirAlta(d, puertoCifradoDe(d))
-        val s = c.opcionesDeAlta(abierta, "dueno", "3333")[0]
-        val alta = c.darDeAlta(abierta, "dueno", "3333", s.id, "Celular que cuenta", Conexion.seriePropuesta(s.cajas))
+        val s = c.opcionesDeAlta(abierta, usuario!!, pin!!)[0]
+        val alta = c.darDeAlta(abierta, usuario, pin, s.id, "Celular que cuenta", Conexion.seriePropuesta(s.cajas))
         val copia = withTimeout(60_000) { c.copia.filterNotNull().first() }
         val catalogo = ProductosDeLaCopia.armar(copia, Fecha.de(2026, 11, 27))
 
