@@ -4,6 +4,11 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -94,7 +99,7 @@ class RedCifradaTest {
         private val firmarCambio: Boolean = true,
     ) {
         private val http = MockWebServer()
-        private val tls = MockWebServer()
+        private var tls = MockWebServer()
         val direccion: Direccion
         val puertoTls: Int
 
@@ -118,6 +123,12 @@ class RedCifradaTest {
         /** La llave del servicio que dice la respuesta del alta; null: la suya. */
         @Volatile var llaveEnElAlta: String? = null
 
+        /** Para forzar un cruce: cada pregunta pasa por aquí antes de que se decida qué contestarle (puede detenerla, o contestar otra cosa). */
+        @Volatile var alLlegar: ((RecordedRequest, Boolean) -> MockResponse?)? = null
+
+        /** Con la llave ya estrenada en el servicio, antes de contestar el segundo paso. */
+        @Volatile var alConfirmar: (() -> Unit)? = null
+
         val porHttp: MutableList<Pair<String, String?>> = Collections.synchronizedList(ArrayList())
         val porTls: MutableList<Pair<String, String?>> = Collections.synchronizedList(ArrayList())
 
@@ -132,6 +143,23 @@ class RedCifradaTest {
 
         /** Una caja principal de antes: la red cifrada no contesta (el puerto queda cerrado). */
         fun cerrarTls() = tls.shutdown()
+
+        /** La red cifrada contesta otra vez, en el mismo puerto y con el mismo certificado. */
+        fun abrirTls() {
+            val nuevo = MockWebServer()
+            firma.usarTls(nuevo)
+            nuevo.dispatcher = despachador(cifrado = true)
+            arrancarEn(nuevo, pc, puertoTls)
+            tls = nuevo
+        }
+
+        /** Los primeros pasos de estrenar (`POST …/llave-nueva`) que llegaron. */
+        fun primerosPasos() = synchronized(porTls) { porTls.count { it.first == "/api/cajas/$cajaId/llave-nueva" } }
+
+        /** Lo que llegó por TLS después del segundo paso, con la llave de antes: nada debería. */
+        fun conLaDeAntesDespuesDeConfirmar() = synchronized(porTls) {
+            porTls.dropWhile { !it.first.endsWith("/llave-nueva/confirmar") }.drop(1).filter { it.second == llaveDeAntes }
+        }
 
         fun apagar() {
             http.shutdown()
@@ -148,6 +176,7 @@ class RedCifradaTest {
                 val ruta = request.path.orEmpty()
                 val llave = request.getHeader(ClienteCaja.ENCABEZADO_LLAVE)
                 (if (cifrado) porTls else porHttp).add(ruta to llave)
+                alLlegar?.invoke(request, cifrado)?.let { return it }
                 if (ruta == "/api/cajas/equipos" && sondaFalla > 0) {
                     sondaFalla--
                     return sondaContesta
@@ -189,6 +218,7 @@ class RedCifradaTest {
                         llaveViva = llave
                         nueva = true
                         pendiente = null
+                        alConfirmar?.invoke()
                         val respuesta = MockResponse().setBody("""{"tipo":1}""")
                         if (cortaAlConfirmar) respuesta.setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) else respuesta
                     }
@@ -580,5 +610,151 @@ class RedCifradaTest {
         assertFalse("La de claro se fue", p.contains("llave_servicio.$id"))
         assertTrue(p.all.values.none { it.toString().contains(servicio) })
         assertEquals(leida.copy(yaHabloTls = true), almacen.leer())
+    }
+
+    // ---- Una pregunta que se cruza con el estreno (revisión de la app #47, A4) ----
+
+    /** Como la app de verdad: el hilo de la conexión es uno solo, pero queda libre mientras una pregunta espera la red. */
+    private fun conexionDeVerdad() = Conexion(
+        almacenAlta, almacenCopia, ClienteCaja(msRespuesta = 5_000, msSaludo = 5_000), equipo = "Prueba",
+        descubrir = { encontradas }, reloj = { 1_000L }, cronometro = { 0L }, leerRed = { null },
+    ).also { it.precargar() }
+
+    private fun CountDownLatch.esperar(que: String) = assertTrue("No llegó: $que", await(10, TimeUnit.SECONDS))
+
+    /**
+     * Al abrir la app, el latido y una pregunta prueban a la vez quién es la caja principal, y los dos estrenarían. Se fuerza el orden en
+     * que se olvidaba el alta: la pregunta pide la llave pendiente del latido antes de su segundo paso (401), hace otra y manda su primer
+     * paso con la de antes después de ese segundo paso (401 «caja-sin-alta»: el celular se quedaba sin alta). Ahora la pregunta espera a
+     * que termine ese estreno y sigue con la llave nueva: un solo primer paso, y la de antes no sale después del segundo.
+     */
+    @Test
+    fun `dos estrenos a la vez, el latido y una pregunta, dejan el alta y mandan un solo primer paso`() {
+        val p = Principal(1)
+        guardarAlta(p)
+        val c = conexionDeVerdad()
+        val pedidaA = CountDownLatch(1)
+        val equiposDeB = CountDownLatch(1)
+        val confirmadoA = CountDownLatch(1)
+        val pedidas = AtomicInteger()
+        val confirmares = AtomicInteger()
+        p.alConfirmar = { confirmadoA.countDown() }
+        p.alLlegar = { r, cifrado ->
+            val ruta = r.path.orEmpty()
+            when {
+                cifrado && r.method == "POST" && ruta.endsWith("/llave-nueva") -> {
+                    if (pedidas.incrementAndGet() == 1) pedidaA.countDown() else confirmadoA.await(10, TimeUnit.SECONDS)
+                    null
+                }
+                cifrado && ruta == "/api/cajas/equipos" -> { equiposDeB.countDown(); null }
+                // Sin el candado, la pregunta llega aquí en milisegundos; con él, no llega nunca y el segundo paso sigue a los 2 s.
+                cifrado && ruta.endsWith("/llave-nueva/confirmar") -> {
+                    if (confirmares.incrementAndGet() == 1) equiposDeB.await(2, TimeUnit.SECONDS)
+                    null
+                }
+                else -> null
+            }
+        }
+        val pregunta = runBlocking {
+            withTimeout(40_000) {
+                val latido = async(Dispatchers.IO) { runCatching { c.latir() } }
+                withContext(Dispatchers.IO) { pedidaA.esperar("el primer paso del latido") }
+                val pregunta = async(Dispatchers.IO) { runCatching { c.estadoDelCobro("uno") } }
+                latido.await()
+                pregunta.await()
+            }
+        }
+        val alta = almacenAlta.leer()
+        assertNotNull("Se olvidó el alta: ${p.porTls}", alta)
+        assertTrue(alta!!.llaveNueva)
+        assertEquals(p.llaveViva, alta.llave)
+        assertFalse(c.estado.value.sinAcceso)
+        assertEquals("Un solo primer paso: ${p.porTls}", 1, p.primerosPasos())
+        assertEquals(listOf<Pair<String, String?>>(), p.conLaDeAntesDespuesDeConfirmar())
+        // La pregunta llegó con la llave nueva, por TLS (el servicio de mentira no tiene esa ruta: «No está.»).
+        assertTrue(p.porTls.any { it.first.endsWith("/cobrar/uno") && it.second == p.llaveViva })
+        assertEquals("No está.", pregunta.exceptionOrNull()?.message)
+    }
+
+    /**
+     * Una pregunta sale con la llave de antes y el servicio la atiende después de un estreno (antes, el celular siguió por HTTP: la red
+     * cifrada no contestaba; luego una caída y el latido estrena). El 401 era para la llave de antes: no se olvida el alta, y la pregunta
+     * va otra vez, una sola, con la nueva.
+     */
+    @Test
+    fun `una pregunta con la llave de antes que el servicio atiende despues del estreno va otra vez con la nueva y el alta se queda`() {
+        val p = Principal(1)
+        guardarAlta(p)
+        p.cerrarTls()
+        val c = conexionDeVerdad()
+        espera { c.latir() }
+        assertTrue(c.estado.value.sinCifrar)
+        p.abrirTls()
+        val llegoUno = CountDownLatch(1)
+        val soltarUno = CountDownLatch(1)
+        p.alLlegar = { r, cifrado ->
+            val ruta = r.path.orEmpty()
+            when {
+                !cifrado && ruta.endsWith("/cobrar/uno") -> { llegoUno.countDown(); soltarUno.await(10, TimeUnit.SECONDS); null }
+                !cifrado && ruta.endsWith("/cobrar/dos") -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                else -> null
+            }
+        }
+        val pregunta = runBlocking {
+            withTimeout(40_000) {
+                val uno = async(Dispatchers.IO) { runCatching { c.estadoDelCobro("uno") } }
+                withContext(Dispatchers.IO) { llegoUno.esperar("la pregunta uno") }
+                // Una caída: la siguiente no contesta, y el latido vuelve a probar quién es la caja principal y estrena.
+                runCatching { c.estadoDelCobro("dos") }
+                c.latir()
+                assertTrue(almacenAlta.leer()!!.llaveNueva)
+                soltarUno.countDown()
+                uno.await()
+            }
+        }
+        val alta = almacenAlta.leer()
+        assertNotNull("Se olvidó el alta: ${p.porHttp} ${p.porTls}", alta)
+        assertEquals(p.llaveViva, alta!!.llave)
+        assertFalse(c.estado.value.sinAcceso)
+        assertEquals(listOf("/api/cajas/$cajaId/cobrar/uno" to llaveDeAntes), p.porHttp.filter { it.first.endsWith("/cobrar/uno") })
+        assertEquals("Otra vez, una sola, con la nueva", listOf("/api/cajas/$cajaId/cobrar/uno" to p.llaveViva), p.porTls.filter { it.first.endsWith("/cobrar/uno") })
+        assertEquals("No está.", pregunta.exceptionOrNull()?.message)
+    }
+
+    /** Una baja de verdad: la caja principal ya no conoce la llave de ahora. Se olvida el alta, como siempre, y la pregunta no se repite. */
+    @Test
+    fun `si la caja principal ya no conoce la llave de ahora, se olvida el alta y la pregunta no se repite`() {
+        val p = Principal(1)
+        guardarAlta(p)
+        val c = conexion()
+        espera { c.latir() }
+        assertTrue(almacenAlta.leer()!!.llaveNueva)
+        p.llaveViva = "quitada-" + "b".repeat(40)
+        val r = runCatching { espera { c.estadoDelCobro("uno") } }
+        assertEquals("La caja principal ya no reconoce este celular: revisa Ajustes › La conexión.", r.exceptionOrNull()?.message)
+        assertNull(almacenAlta.leer())
+        assertTrue(c.estado.value.sinAcceso)
+        assertEquals(Conexion.SIN_ACCESO, c.estado.value.aviso)
+        assertEquals(1, p.porTls.count { it.first.endsWith("/cobrar/uno") })
+    }
+
+    /** El latido y una pregunta al abrir la app, sin forzar el orden: un solo estreno, y la llave de antes no sale después de él. */
+    @Test
+    fun `el latido y una pregunta al abrir la app estrenan una sola vez`() {
+        val p = Principal(1)
+        guardarAlta(p)
+        val c = conexionDeVerdad()
+        runBlocking {
+            withTimeout(40_000) {
+                val latido = async(Dispatchers.IO) { runCatching { c.latir() } }
+                val pregunta = async(Dispatchers.IO) { runCatching { c.estadoDelCobro("uno") } }
+                latido.await()
+                pregunta.await()
+            }
+        }
+        assertEquals(p.llaveViva, almacenAlta.leer()?.llave)
+        assertFalse(c.estado.value.sinAcceso)
+        assertEquals("Un solo primer paso: ${p.porTls}", 1, p.primerosPasos())
+        assertEquals(listOf<Pair<String, String?>>(), p.conLaDeAntesDespuesDeConfirmar())
     }
 }

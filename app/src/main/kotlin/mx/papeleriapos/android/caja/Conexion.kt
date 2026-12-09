@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import mx.papeleriapos.android.copia.AlmacenCopia
 import mx.papeleriapos.android.copia.Copia
@@ -218,6 +220,13 @@ class Conexion(
 
     /** La copia completa que está bajando (una sola a la vez); no la cancela irse al fondo. */
     private var descarga: Job? = null
+
+    /**
+     * Un solo estreno a la vez ([estrenarUnaVez]). El latido y una pregunta pueden estar los dos probando quién es la caja principal (al
+     * abrir la app o después de una caída), y el hilo queda libre mientras uno espera la red. Sin esto, el segundo mandaba la llave de
+     * antes después de que el primero ya la había cambiado, recibía 401 «caja-sin-alta» y el celular se quedaba sin alta.
+     */
+    private val unEstreno = Mutex()
 
     // ---- Lo que se lee del disco ----
 
@@ -448,20 +457,29 @@ class Conexion(
      * prueba quién es, le quitaron el acceso. Si no lo prueba (en esa IP ya hay otro POS, o la caja ya no conoce a este
      * celular y no puede firmar), se busca por UDP: si la caja principal está en otra IP, se muda; si nadie lo prueba, se
      * olvida. Si no contesta nadie, se revisa en el siguiente latido.
+     *
+     * Se prueba con el alta de ahora, no con [a] (la de cuando salió la pregunta). Y solo se olvida si la llave rechazada sigue siendo la
+     * del alta ya terminada la prueba: si un estreno la cambió mientras esa pregunta iba en camino (o mientras se esperaba a que
+     * terminara), el 401 era para la de antes. Entonces no se olvida nada y regresa false: quien preguntó puede hacerlo otra vez, una
+     * sola, con la de ahora ([intentar]). True si el 401 vale para la llave de ahora.
      */
-    private suspend fun sinLlave(a: Alta, gen: Long) {
-        when (comprobar(a)) {
+    private suspend fun sinLlave(a: Alta, gen: Long): Boolean {
+        val vigente = alta?.takeIf { it.caja.id.equals(a.caja.id, ignoreCase = true) } ?: a
+        val prueba = comprobar(vigente)
+        if (alta?.let { it.caja.id.equals(a.caja.id, ignoreCase = true) && it.llave != a.llave } == true) return false
+        when (prueba) {
             Comprobacion.PROBADA, Comprobacion.NO_LA_CONOCE -> Unit
             Comprobacion.NO_CONTESTA -> {
                 sinComprobar = true
-                return
+                return true
             }
             Comprobacion.OTRO -> {
                 sinComprobar = true
-                if (reencontrar(a, gen) != null) return
+                if (reencontrar(vigente, gen) != null) return true
             }
         }
         if (gen == generacion) olvidarAlta(SIN_ACCESO)
+        return true
     }
 
     /**
@@ -516,7 +534,17 @@ class Conexion(
     private suspend fun probar(a: Alta, d: Direccion): Prueba = when {
         a.llaveDelServicio == null -> versionUno(a, d)
         a.llaveNueva -> versionDos(a, d)
-        else -> estrenar(a, d)
+        else -> estrenarUnaVez(a, d)
+    }
+
+    /**
+     * [estrenar], de uno en uno ([unEstreno]). Dentro, el alta se lee otra vez: la de este celular, no la copia de quien llamó. Si otro
+     * estreno terminó mientras se esperaba, ya es la nueva y se prueba con la versión 2 en [d], como lo haría [probar] con ella: no sale
+     * ninguna llave, y ninguna dirección queda como probada sin probarla (también si [d] es otra, al buscar por UDP).
+     */
+    private suspend fun estrenarUnaVez(a: Alta, d: Direccion): Prueba = unEstreno.withLock {
+        val vigente = alta?.takeIf { it.caja.id.equals(a.caja.id, ignoreCase = true) } ?: a
+        if (vigente.llaveNueva) versionDos(vigente, d) else estrenar(vigente, d)
     }
 
     /**
@@ -838,18 +866,24 @@ class Conexion(
             if (gen != generacion) throw NoSeMando(SIN_ALTA_PARA_MANDAR)
             sinComprobar = false
         }
-        return try {
-            llamada(a)
-        } catch (e: ErrorDelPos) {
-            if (e.sinAlta) {
-                sinLlave(a, gen)
-                throw NoSeMando("La caja principal ya no reconoce este celular: revisa Ajustes › La conexión.", e.codigo)
-            }
-            throw NoSeMando(e.message ?: "La caja principal no lo aceptó.", e.codigo, http = e.http, cuerpo = e.cuerpo)
-        } catch (e: IOException) {
-            if (gen == generacion) sinComprobar = true
-            throw noContesto(a, que, e)
-        }
+        return intentar(que, a, gen, llamada, otraVez = true)
+    }
+
+    /**
+     * La llamada de [conLlave]. Un 401 «caja-sin-alta» para una llave que un estreno ya cambió mientras iba ([sinLlave] da false): otra
+     * vez, una sola, con el alta de ahora. Se puede: el servicio contesta ese 401 en la puerta (`SeguridadCajas`) o, en las rutas del
+     * celular que también lo dan, al revisar lo que llegó, antes de escribir nada. La segunda vez, un 401 ya es para la llave de ahora.
+     */
+    private suspend fun <T> intentar(que: String, a: Alta, gen: Long, llamada: suspend (Alta) -> T, otraVez: Boolean): T = try {
+        llamada(a)
+    } catch (e: ErrorDelPos) {
+        if (!e.sinAlta) throw NoSeMando(e.message ?: "La caja principal no lo aceptó.", e.codigo, http = e.http, cuerpo = e.cuerpo)
+        val laDeAhora = if (!sinLlave(a, gen) && otraVez && gen == generacion) alta else null
+        if (laDeAhora != null) intentar(que, laDeAhora, gen, llamada, otraVez = false)
+        else throw NoSeMando("La caja principal ya no reconoce este celular: revisa Ajustes › La conexión.", e.codigo)
+    } catch (e: IOException) {
+        if (gen == generacion) sinComprobar = true
+        throw noContesto(a, que, e)
     }
 
     private fun noContesto(a: Alta, que: String, falla: Throwable?): NoSeMando {
