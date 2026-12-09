@@ -32,7 +32,8 @@ import java.util.concurrent.TimeUnit
  *
  * A diferencia del despachador de [ConexionTest], el de aquí contesta como el servicio de verdad (rama `celular/como-caja`
  * del POS): `GET /api/estado` está abierto con cualquier llave o sin ella (`SeguridadCajas.cs:53`, `ApiCajas.cs:24-27`), y
- * solo lo demás contesta 401 «caja-sin-alta» a una llave que no conoce (`SeguridadCajas.cs:59-60`).
+ * solo lo demás contesta 401 «caja-sin-alta» a una llave que no conoce (`SeguridadCajas.cs:59-60`). Desde la red cifrada
+ * (auditoría 2, A6-12) habla TLS con su certificado, y cada «PC» es una IP de la interfaz local ([maquina]).
  */
 @RunWith(AndroidJUnit4::class)
 class RevisionEntrega2Test {
@@ -64,15 +65,12 @@ class RevisionEntrega2Test {
             }
             return when {
                 ruta.startsWith("/api/estado") -> MockResponse().setBody(estado(base, 41, 7))
-                ruta == "/api/alta" -> MockResponse().setBody(
+                ruta == "/api/alta?tipo=celular" -> MockResponse().setBody(
                     """{"caja":{"id":"$cajaId","nombre":"Celular de Luis","serie":"CEL","sucursalId":"s1","sucursal":"Matriz","equipo":"Prueba"},"llave":"${firma.llaveDeLaCaja}","llaveDelServicio":"${firma.llavePublica}"}""",
                 )
                 ruta.endsWith("/paquete") -> MockResponse().setBody(CopiaTest.textoDelPaquete()).setHeadersDelay(msPaquete, TimeUnit.MILLISECONDS)
                 ruta.contains("/cambios") -> MockResponse().setBody("""{"paqueteCompleto":null,"version":41,"versionExistencias":7,"ultimoFolio":0,"productos":[],"quitados":[],"codigos":[],"existencias":[]}""")
-                ruta.startsWith("/api/identidad") -> {
-                    val reto = ruta.substringAfter("reto=")
-                    MockResponse().setBody(JsonDelPos.encodeToString(IdentidadServicioDto.serializer(), firma.identidad(cajaId, reto, direccionDelServidor())))
-                }
+                ruta.startsWith("/api/identidad") -> firma.contestarIdentidad(ruta, cajaId, direccionDelServidor())
                 else -> MockResponse().setResponseCode(404).setBody("""{"mensaje":"No está."}""")
             }
         }
@@ -89,8 +87,8 @@ class RevisionEntrega2Test {
     @Before
     fun arrancar() {
         principal.dispatcher = comoElPos(servicio) { direccion }
-        principal.start()
-        direccion = Direccion("127.0.0.1", principal.port)
+        servicio.usarTls(principal)
+        direccion = arrancarEn(principal, 1)
     }
 
     @After
@@ -102,7 +100,7 @@ class RevisionEntrega2Test {
     private fun <T> espera(bloque: suspend () -> T): T = runBlocking { withTimeout(15_000) { bloque() } }
 
     private fun Conexion.altaConCopia(): Alta = espera {
-        val alta = darDeAlta(direccion, "luis", "1234", "s1", "Celular de Luis", "CEL")
+        val alta = darDeAlta(abrirAlta(direccion, principal.port), "luis", "1234", "s1", "Celular de Luis", "CEL")
         while (copia.value == null) delay(20)
         alta
     }
@@ -154,8 +152,8 @@ class RevisionEntrega2Test {
         val mudada = MockWebServer()
         lateinit var direccionMudada: Direccion
         mudada.dispatcher = comoElPos(servicio) { direccionMudada }
-        mudada.start()
-        direccionMudada = Direccion("127.0.0.1", mudada.port)
+        servicio.usarTls(mudada)
+        direccionMudada = arrancarEn(mudada, 2, principal.port)
         encontradas = listOf(direccionMudada)
         val otraBase = "0190c5a2-0000-7000-8000-0000000000ff"
         principal.dispatcher = object : Dispatcher() {
@@ -189,7 +187,7 @@ class RevisionEntrega2Test {
         c.precargar()
         c.alFrente()
         try {
-            espera { c.darDeAlta(direccion, "luis", "1234", "s1", "Celular de Luis", "CEL") }
+            espera { c.darDeAlta(c.abrirAlta(direccion, principal.port), "luis", "1234", "s1", "Celular de Luis", "CEL") }
             hasta { c.copia.value != null }
             Thread.sleep(2_000)
             val paquetes = pedidos.count { it.endsWith("/paquete") }
@@ -203,7 +201,7 @@ class RevisionEntrega2Test {
     fun `una copia que termina de bajar despues de olvidar el alta no se publica`() {
         msPaquete = 1_000
         val c = conexion()
-        espera { c.darDeAlta(direccion, "luis", "1234", "s1", "Celular de Luis", "CEL") }
+        espera { c.darDeAlta(c.abrirAlta(direccion, principal.port), "luis", "1234", "s1", "Celular de Luis", "CEL") }
         // Mientras baja la copia, el alta se olvida (lo que hace un 401 «caja-sin-alta» en otra llamada).
         espera { c.olvidarAlta(Conexion.SIN_ACCESO) }
         hasta(3_000) { c.copia.value != null }
@@ -218,7 +216,10 @@ class RevisionEntrega2Test {
     fun `irse al fondo mientras baja la primera copia no la tira`() {
         // Un alta guardada sin copia todavía (se dio de alta y se cerró la app, o la copia no se pudo leer).
         almacenAlta.guardar(
-            Alta(direccion, CajaDto(cajaId, "Celular de Luis", "CEL", "s1", "Matriz"), "Prueba", "luis", servicio.llaveDeLaCaja, servicio.llavePublica, 1L),
+            Alta(
+                direccion, CajaDto(cajaId, "Celular de Luis", "CEL", "s1", "Matriz"), "Prueba", "luis", servicio.llaveDeLaCaja, servicio.llavePublica, 1L,
+                puertoCifrado = principal.port, llaveNueva = true, yaHabloTls = true,
+            ),
         )
         msPaquete = 1_000
         val c = conexion()

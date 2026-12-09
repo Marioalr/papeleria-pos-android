@@ -434,6 +434,11 @@ arrancar el servicio y abrir un turno en la Caja 1 con curl):
   Da de alta un celular, arma un ticket con un producto de la copia y un artículo común, y revisa que el total de la copia
   sea el del servicio, que cobre en efectivo y con tarjeta, que el mismo Id no cobre dos veces y que con otro total no
   cobre. Sin una caja con turno abierto, esa prueba no corre.
+- **Desde la red cifrada (2G), las pruebas contra el servicio de verdad van por TLS:** `POS_URL` sigue siendo el HTTP
+  (`http://127.0.0.1:5080`) y la red cifrada se busca en la misma IP, en el puerto de `POS_PUERTO_CIFRADO` (sin ella, el
+  HTTP más 2: 5082; `POS_PUERTO_CIFRADO_2` para el segundo POS de `DosPosDeVerdadTest`). El alta toma la llave del
+  certificado que ve, como el celular. `ContarContraElPosTest` entra como quien acepta el conteo con la ruta de la ficha
+  (`api/cajas/{POS_CAJA}/sesion`, con `POS_ACEPTA` y `POS_PIN_ACEPTA`) y manda su sesión en `X-Sesion`.
 - **En el emulador, la dirección de la caja principal es la IP de la PC en la red local, no `10.0.2.2`.** El servicio
   prueba quién es firmando la IP por la que le llegó la pregunta; por `10.0.2.2` le llega por `127.0.0.1` y la prueba no
   coincide. Recién dado de alta funciona (todavía no la pide), pero al reiniciar la app «Cobrar» y «Mandar» dicen «No se

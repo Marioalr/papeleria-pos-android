@@ -31,23 +31,27 @@ import java.io.File
 
 /**
  * Las impresiones por cobrar contra un servicio del POS de verdad (paso 13) con la base de `preparar-prueba`, nunca contra la
- * tienda. Solo corre con `POS_URL` y una caja con turno abierto:
+ * tienda. Solo corre con `POS_URL`, `POS_USUARIO` y `POS_PIN` (quien da de alta el celular, como en `ContraElPosTest`) y una
+ * caja con turno abierto:
  *
- * `POS_URL=http://127.0.0.1:5180 ./gradlew :app:testDebugUnitTest --tests '*ImpresionesContraElPos*'`
+ * `POS_URL=http://127.0.0.1:5180 POS_USUARIO=… POS_PIN=… ./gradlew :app:testDebugUnitTest --tests '*ImpresionesContraElPos*'`
  */
 @RunWith(AndroidJUnit4::class)
 class ImpresionesContraElPosTest {
     private val url = System.getenv("POS_URL")
+    private val usuario = System.getenv("POS_USUARIO")
+    private val pin = System.getenv("POS_PIN")
 
     @Test
     fun `se leen sin costos, se cotizan y se cobran, y la misma en otro ticket da 409 y sale del ticket`() = runBlocking {
-        assumeTrue("Sin POS_URL no corre", url != null)
+        assumeTrue("Sin POS_URL, POS_USUARIO y POS_PIN no corre", url != null && usuario != null && pin != null)
         val d = RedLocal.direccionDe(url!!)!!
         val app: Context = ApplicationProvider.getApplicationContext()
         val prefs = app.getSharedPreferences("conexion-impresiones-${System.nanoTime()}", Context.MODE_PRIVATE)
         val c = Conexion(AlmacenAlta(prefs, Cifrador.Transparente), AlmacenCopia(File(app.cacheDir, "copia-imp-${System.nanoTime()}")), ClienteCaja(), "Prueba JVM", hilo = Dispatchers.Unconfined)
-        val s = c.opcionesDeAlta(d, "dueno", "3333")[0]
-        val alta = c.darDeAlta(d, "dueno", "3333", s.id, "Celular de prueba", Conexion.seriePropuesta(s.cajas))
+        val abierta = c.abrirAlta(d, puertoCifradoDe(d))
+        val s = c.opcionesDeAlta(abierta, usuario!!, pin!!)[0]
+        val alta = c.darDeAlta(abierta, usuario, pin, s.id, "Celular de prueba", Conexion.seriePropuesta(s.cajas))
 
         // Leer: sin costos, con su firma; con la misma firma, 204.
         val lista = c.impresionesPorCobrar()!!
@@ -113,13 +117,17 @@ class ImpresionesContraElPosTest {
     fun `se manda a una caja con sus impresiones y F2 las marca`() = runBlocking {
         val cajaQueRecibe = System.getenv("POS_CAJA")
         val llaveDeLaCaja = System.getenv("POS_LLAVE_CAJA")
-        assumeTrue("Sin POS_URL, POS_CAJA y POS_LLAVE_CAJA no corre", url != null && cajaQueRecibe != null && llaveDeLaCaja != null)
+        assumeTrue(
+            "Sin POS_URL, POS_USUARIO, POS_PIN, POS_CAJA y POS_LLAVE_CAJA no corre",
+            url != null && usuario != null && pin != null && cajaQueRecibe != null && llaveDeLaCaja != null,
+        )
         val d = RedLocal.direccionDe(url!!)!!
         val app: Context = ApplicationProvider.getApplicationContext()
         val prefs = app.getSharedPreferences("conexion-mandar-imp-${System.nanoTime()}", Context.MODE_PRIVATE)
         val c = Conexion(AlmacenAlta(prefs, Cifrador.Transparente), AlmacenCopia(File(app.cacheDir, "copia-mandar-${System.nanoTime()}")), ClienteCaja(), "Prueba JVM", hilo = Dispatchers.Unconfined)
-        val s = c.opcionesDeAlta(d, "dueno", "3333")[0]
-        val alta = c.darDeAlta(d, "dueno", "3333", s.id, "Celular que manda", Conexion.seriePropuesta(s.cajas))
+        val abierta = c.abrirAlta(d, puertoCifradoDe(d))
+        val s = c.opcionesDeAlta(abierta, usuario!!, pin!!)[0]
+        val alta = c.darDeAlta(abierta, usuario, pin, s.id, "Celular que manda", Conexion.seriePropuesta(s.cajas))
         val tarjeta = Impresiones.tarjetas(c.impresionesPorCobrar()!!).firstOrNull { it.seElige && it.delModulo != null }
         assumeTrue("Ya no quedan impresiones por cobrar en esa base", tarjeta != null)
         tarjeta!!
