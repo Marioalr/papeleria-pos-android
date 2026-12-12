@@ -216,7 +216,9 @@ class CobroTest {
         assertEquals("id-1", s.id)
         assertEquals("c1", s.caja)
         assertEquals("El exacto que se enseñó: si el del servicio es otro, no cobra", 5150L, s.totalVisto)
-        assertNull("Sin sesión en el celular, cobra el cajero del turno", s.cajeroId)
+        // Sin sesión en el celular, cobra el cajero del turno: ningún id de persona en lo que viaja (el servicio lo rechazaría, 403).
+        val json = mx.papeleriapos.android.caja.JsonDelPos.encodeToString(SolicitudCobrar.serializer(), s)
+        assertFalse(json, "cajeroId" in json || "usuarioId" in json)
         assertEquals(listOf(0 to 10_000L), s.cobros.map { it.forma to it.montoCentavos })
         assertEquals(4850L, cobrada!!.cambioCentavos)
         assertEquals("A-000001", c.estado.value.cobrada!!.folio)

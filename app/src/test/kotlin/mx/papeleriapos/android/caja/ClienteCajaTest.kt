@@ -50,23 +50,58 @@ class ClienteCajaTest {
     }
 
     @Test
-    fun `el alta manda lo que el servicio espera y guarda lo que contesta`() = runBlocking {
-        servidor.enqueue(MockResponse().setBody("""[{"id":"s1","nombre":"Matriz","cajas":[{"id":"c1","nombre":"Caja 1","serie":"A","equipo":"PC-CAJA"}]}]"""))
-        val sucursales = cliente.opcionesDeAlta(direccion, "luis", "1234")
-        assertEquals("Matriz", sucursales[0].nombre)
-        assertEquals("PC-CAJA", sucursales[0].cajas[0].equipo)
-        val opciones = servidor.takeRequest()
-        assertEquals("/api/alta/opciones", opciones.path)
-        assertEquals("""{"usuario":"luis","pin":"1234"}""", opciones.body.readUtf8())
+    fun `el alta manda lo que el servicio espera y guarda lo que contesta, solo por tls`() = runBlocking {
+        // La caja principal por TLS, con el certificado de su llave (auditoría 2, A6-12).
+        val servicio = ServicioDePrueba()
+        val cifrado = MockWebServer()
+        servicio.usarTls(cifrado)
+        cifrado.start()
+        try {
+            cifrado.enqueue(MockResponse().setBody("""{"servicio":"Papelería POS","version":"1.2.3"}"""))
+            val abierto = cliente.abrirAlta("127.0.0.1", cifrado.port)
+            assertEquals("La llave del certificado que se vio", servicio.llavePublica, abierto.llaveVista)
+            assertEquals("/api/estado", cifrado.takeRequest().path)
+            val fijada = Direccion("127.0.0.1", cifrado.port, abierto.llaveVista)
 
-        servidor.enqueue(MockResponse().setBody("""{"caja":{"id":"c9","nombre":"Celular de Luis","serie":"CEL","sucursalId":"s1","sucursal":"Matriz","equipo":"Pixel 8 Pro"},"llave":"LLAVE-NUEVA","llaveDelServicio":"PUB"}"""))
-        val alta = cliente.darDeAlta(direccion, SolicitudAltaCaja("luis", "1234", "s1", null, "Celular de Luis", "CEL", "Pixel 8 Pro"))
-        assertEquals("LLAVE-NUEVA", alta.llave)
-        assertEquals("PUB", alta.llaveDelServicio)
-        assertEquals("CEL", alta.caja.serie)
-        val cuerpo = servidor.takeRequest().body.readUtf8()
-        assertFalse("Sin cajaId: una caja nueva", """"cajaId":"""" in cuerpo)
-        assertTrue(cuerpo, """"equipo":"Pixel 8 Pro"""" in cuerpo)
+            cifrado.enqueue(MockResponse().setBody("""[{"id":"s1","nombre":"Matriz","cajas":[{"id":"c1","nombre":"Caja 1","serie":"A","equipo":"PC-CAJA"}]}]"""))
+            val sucursales = cliente.opcionesDeAlta(fijada, "luis", "1234")
+            assertEquals("Matriz", sucursales[0].nombre)
+            assertEquals("PC-CAJA", sucursales[0].cajas[0].equipo)
+            val opciones = cifrado.takeRequest()
+            assertEquals("/api/alta/opciones", opciones.path)
+            assertEquals("""{"usuario":"luis","pin":"1234"}""", opciones.body.readUtf8())
+
+            cifrado.enqueue(MockResponse().setBody("""{"caja":{"id":"c9","nombre":"Celular de Luis","serie":"CEL","sucursalId":"s1","sucursal":"Matriz","equipo":"Pixel 8 Pro"},"llave":"LLAVE-NUEVA","llaveDelServicio":"${servicio.llavePublica}"}"""))
+            val alta = cliente.darDeAlta(fijada, SolicitudAltaCaja("luis", "1234", "s1", null, "Celular de Luis", "CEL", "Pixel 8 Pro"))
+            assertEquals("LLAVE-NUEVA", alta.llave)
+            assertEquals(servicio.llavePublica, alta.llaveDelServicio)
+            assertEquals("CEL", alta.caja.serie)
+            val pedido = cifrado.takeRequest()
+            assertEquals("El tipo de equipo va en la dirección, como lo pide el servicio", "/api/alta?tipo=celular", pedido.path)
+            val cuerpo = pedido.body.readUtf8()
+            assertFalse("Sin cajaId: una caja nueva", """"cajaId":"""" in cuerpo)
+            assertTrue(cuerpo, """"equipo":"Pixel 8 Pro"""" in cuerpo)
+
+            // La llave del servicio de la respuesta no es la del certificado: no se acepta.
+            cifrado.enqueue(MockResponse().setBody("""{"caja":{"id":"c9","nombre":"Celular","serie":"CEL","sucursalId":"s1"},"llave":"OTRA","llaveDelServicio":"${ServicioDePrueba().llavePublica}"}"""))
+            try {
+                cliente.darDeAlta(fijada, SolicitudAltaCaja("luis", "1234", "s1", null, "Celular", "CEL", "Pixel"))
+                fail("Aceptó un alta con otra llave del servicio")
+            } catch (e: NoSeMando) {
+                assertEquals("otra-llave", e.codigo)
+                assertEquals(ClienteCaja.OTRA_LLAVE_EN_EL_ALTA, e.message)
+            }
+        } finally {
+            cifrado.shutdown()
+        }
+        // Y nunca por HTTP: ni siquiera sale la petición.
+        try {
+            cliente.opcionesDeAlta(direccion, "luis", "1234")
+            fail("El alta salió por HTTP")
+        } catch (e: IllegalArgumentException) {
+            // Bien.
+        }
+        assertEquals(0, servidor.requestCount)
     }
 
     @Test
@@ -86,7 +121,7 @@ class ClienteCajaTest {
     fun `cuando el servicio dice que no, su mensaje llega tal cual y el 401 sin alta se distingue`() = runBlocking {
         servidor.enqueue(MockResponse().setResponseCode(400).setBody("""{"mensaje":"La serie CEL ya es de otra caja.","codigo":""}"""))
         try {
-            cliente.darDeAlta(direccion, SolicitudAltaCaja("luis", "1234", "s1", null, "Celular", "CEL", "Pixel"))
+            cliente.paraMandar(direccion, "LLAVE", "c1")
             fail()
         } catch (e: ErrorDelPos) {
             assertEquals(400, e.http)

@@ -29,7 +29,8 @@ import java.io.File
 /**
  * El celular enlazado a dos sucursales, cada una con su caja principal, su base y su llave (dos servicios de mentira):
  * enlazar la segunda no borra la primera, cambiar es solo cuando el dueño lo pide, cada una tiene su copia, la llave de una
- * nunca sale hacia la otra, y un alta de antes de la 0.5.5 se vuelve la primera sin darse de alta otra vez.
+ * nunca sale hacia la otra, y un alta de antes de la 0.5.5 se vuelve la primera sin darse de alta otra vez. Cada caja principal
+ * habla TLS con su certificado, en su propia «PC» ([maquina]) y en el mismo puerto TLS, como en las tiendas.
  */
 @RunWith(AndroidJUnit4::class)
 class DosSucursalesTest {
@@ -46,7 +47,7 @@ class DosSucursalesTest {
         val llavesQueLlegaron = ArrayList<String>()
         lateinit var direccion: Direccion
 
-        fun arrancar() {
+        fun arrancar(pc: Int, puerto: Int = 0) {
             servidor.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val ruta = request.path.orEmpty()
@@ -60,7 +61,7 @@ class DosSucursalesTest {
                         ruta.startsWith("/api/estado") -> MockResponse().setBody(
                             """{"servicio":"Papelería POS","version":"1.0","sucursales":["$nombre"],"versionDatos":$version,"versionExistencias":7,"base":"0190c5a2-0000-7000-8000-00000000ba5e","formatoCopia":5}""",
                         )
-                        ruta == "/api/alta" -> MockResponse().setBody(
+                        ruta == "/api/alta?tipo=celular" -> MockResponse().setBody(
                             """{"caja":{"id":"$cajaId","nombre":"Celular","serie":"$serie","sucursalId":"s-$serie","sucursal":"$nombre","equipo":"Prueba"},"llave":"${firma.llaveDeLaCaja}","llaveDelServicio":"${firma.llavePublica}"}""",
                         )
                         ruta.endsWith("/paquete") -> MockResponse().setBody(
@@ -72,16 +73,13 @@ class DosSucursalesTest {
                         ruta.contains("/cambios") -> MockResponse().setBody(
                             """{"paqueteCompleto":null,"version":$version,"versionExistencias":7,"ultimoFolio":0,"productos":[],"quitados":[],"codigos":[],"existencias":[]}""",
                         )
-                        ruta.startsWith("/api/identidad") -> {
-                            val reto = ruta.substringAfter("reto=")
-                            MockResponse().setBody(JsonDelPos.encodeToString(IdentidadServicioDto.serializer(), firma.identidad(cajaId, reto, direccion)))
-                        }
+                        ruta.startsWith("/api/identidad") -> firma.contestarIdentidad(ruta, cajaId, direccion)
                         else -> MockResponse().setResponseCode(404).setBody("""{"mensaje":"No está."}""")
                     }
                 }
             }
-            servidor.start()
-            direccion = Direccion("127.0.0.1", servidor.port)
+            firma.usarTls(servidor)
+            direccion = arrancarEn(servidor, pc, puerto)
         }
     }
 
@@ -100,8 +98,8 @@ class DosSucursalesTest {
 
     @Before
     fun arrancar() {
-        matriz.arrancar()
-        sucursal2.arrancar()
+        matriz.arrancar(1)
+        sucursal2.arrancar(2, matriz.servidor.port)
         c = conexion()
     }
 
@@ -115,7 +113,7 @@ class DosSucursalesTest {
     private fun <T> espera(bloque: suspend () -> T): T = runBlocking { withTimeout(10_000) { bloque() } }
 
     private fun enlazar(s: Sucursal): Alta = espera {
-        val alta = c.darDeAlta(s.direccion, "dueno", "3333", "s-${s.serie}", "Celular", s.serie)
+        val alta = c.darDeAlta(c.abrirAlta(s.direccion, s.servidor.port), "dueno", "3333", "s-${s.serie}", "Celular", s.serie)
         c.copia.filterNotNull().first { it.caja.id == s.cajaId }
         alta
     }
@@ -176,7 +174,7 @@ class DosSucursalesTest {
         val s2 = enlazar(sucursal2)
         espera { c.cambiarA(matriz.cajaId) }
         // La sucursal 2 cambió de IP: en la guardada no hay nadie, por UDP contesta en la nueva.
-        almacenAlta.guardarDireccion(sucursal2.cajaId, Direccion("127.0.0.1", 9))
+        almacenAlta.guardarDireccion(sucursal2.cajaId, Direccion("127.0.0.9", 9))
         encontradas = listOf(matriz.direccion, sucursal2.direccion)
         val nueva = espera { c.buscarYCambiarA(s2.caja.id) }
         assertEquals(sucursal2.direccion, nueva.direccion)

@@ -192,6 +192,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
     testImplementation(libs.okhttp.mockwebserver)
+    // La caja principal de mentira con TLS de verdad (su certificado con la llave del servicio): solo en las pruebas.
+    testImplementation(libs.okhttp.tls)
     testImplementation(libs.androidx.test.ext.junit)
     testImplementation(platform(libs.androidx.compose.bom))
     testImplementation(libs.androidx.compose.ui.test.junit4)

@@ -26,7 +26,8 @@ import org.junit.Test
 /**
  * Contra un servicio del POS de verdad (docs/pruebas.md, «La conexión con el POS»): solo corre con `POS_URL`
  * (`POS_URL=http://127.0.0.1:5080 POS_USUARIO=dueno POS_PIN=3333 ./gradlew :app:testDebugUnitTest --tests '*ContraElPos*'`),
- * contra la base ficticia, nunca contra la tienda. Da de alta una caja nueva cada vez (serie libre) y revisa que lo que
+ * contra la base ficticia, nunca contra la tienda. Desde la red cifrada todo va por TLS en la misma IP, en `POS_PUERTO_CIFRADO`
+ * (o el HTTP + 2: 5082). Da de alta una caja nueva cada vez (serie libre) y revisa que lo que
  * contesta el POS se entienda tal cual: el alta, el paquete, los productos y los cambios.
  */
 class ContraElPosTest {
@@ -37,8 +38,9 @@ class ContraElPosTest {
     @Test
     fun `el alta, el paquete y los cambios se entienden tal cual`() = runBlocking {
         assumeTrue("Sin POS_URL no corre", url != null)
-        val direccion = RedLocal.direccionDe(url!!)!!
         val cliente = ClienteCaja()
+        // Por TLS (auditoría 2, A6-12), con la llave del certificado que se vio: el alta ya solo va cifrada.
+        val direccion = cliente.cifradaDe(RedLocal.direccionDe(url!!)!!)
         val estado = cliente.estado(direccion)
         assertEquals(Conexion.SERVICIO, estado.servicio)
         assertFalse(estado.tiendaNueva)
@@ -95,10 +97,15 @@ class ContraElPosTest {
             assertEquals("caja-no-recibe", e.codigo)
         }
 
-        // La identidad, como si hubiera cambiado de IP.
+        // La identidad, como si hubiera cambiado de IP: la versión 2, por TLS (la llave del alta ya es de la forma nueva).
         val reto = Identidad.nuevoReto()
-        val identidad = cliente.identidad(direccion, alta.caja.id, reto)
-        assertTrue("El servicio prueba quién es", Identidad.esLaCajaPrincipal(identidad, alta.llave, alta.llaveDelServicio, alta.caja.id, reto, direccion))
+        val sinLlave = Direccion(direccion.ip, direccion.puerto)
+        val identidad = cliente.identidadDos(sinLlave, alta.caja.id, reto)
+        assertEquals(
+            "El servicio prueba quién es",
+            Identidad.ResultadoDos.Probo(alta.llaveDelServicio!!),
+            Identidad.revisarDos(identidad.respuesta, identidad.llaveVista, alta.llave, alta.llaveDelServicio, alta.caja.id, reto, sinLlave),
+        )
     }
 
     /**
@@ -108,8 +115,9 @@ class ContraElPosTest {
     @Test
     fun `cotizar y cobrar se entienden tal cual y el total de la copia es el del servicio`() = runBlocking {
         assumeTrue("Sin POS_URL no corre", url != null)
-        val direccion = RedLocal.direccionDe(url!!)!!
         val cliente = ClienteCaja()
+        // Por TLS (auditoría 2, A6-12), con la llave del certificado que se vio: el alta ya solo va cifrada.
+        val direccion = cliente.cifradaDe(RedLocal.direccionDe(url!!)!!)
         val sucursal = cliente.opcionesDeAlta(direccion, usuario, pin)[0]
         val alta = cliente.darDeAlta(direccion, SolicitudAltaCaja(usuario, pin, sucursal.id, null, "Celular de prueba", Conexion.seriePropuesta(sucursal.cajas), "Prueba JVM"))
         val celular = alta.caja.id
@@ -203,8 +211,9 @@ class ContraElPosTest {
     @Test
     fun `preguntar si un ticket ya se cobro se entiende tal cual, y un POS sin la ruta contesta 404`() = runBlocking {
         assumeTrue("Sin POS_URL no corre", url != null)
-        val direccion = RedLocal.direccionDe(url!!)!!
         val cliente = ClienteCaja()
+        // Por TLS (auditoría 2, A6-12), con la llave del certificado que se vio: el alta ya solo va cifrada.
+        val direccion = cliente.cifradaDe(RedLocal.direccionDe(url!!)!!)
         val sucursal = cliente.opcionesDeAlta(direccion, usuario, pin)[0]
         val alta = cliente.darDeAlta(direccion, SolicitudAltaCaja(usuario, pin, sucursal.id, null, "Celular de prueba", Conexion.seriePropuesta(sucursal.cajas), "Prueba JVM"))
         val celular = alta.caja.id
@@ -255,8 +264,9 @@ class ContraElPosTest {
         val cajaId = System.getenv("POS_CAJA_ID")
         val llaveCaja = System.getenv("POS_CAJA_LLAVE")
         assumeTrue("Cancelar lo hace la caja: sin POS_CAJA_ID y POS_CAJA_LLAVE no corre", cajaId != null && llaveCaja != null)
-        val direccion = RedLocal.direccionDe(url!!)!!
         val cliente = ClienteCaja()
+        // Por TLS (auditoría 2, A6-12), con la llave del certificado que se vio: el alta ya solo va cifrada.
+        val direccion = cliente.cifradaDe(RedLocal.direccionDe(url!!)!!)
         val sucursal = cliente.opcionesDeAlta(direccion, usuario, pin)[0]
         val alta = cliente.darDeAlta(direccion, SolicitudAltaCaja(usuario, pin, sucursal.id, null, "Celular de prueba", Conexion.seriePropuesta(sucursal.cajas), "Prueba JVM"))
         val celular = alta.caja.id
@@ -276,10 +286,12 @@ class ContraElPosTest {
             assumeTrue("Este POS no tiene la ruta para preguntar: ${e.http}", false)
         }
 
-        // La caja la cancela, con su llave y el usuario de su sesión.
-        val sesion = comoLaCaja("api/sesion", llaveCaja!!, """{"usuario":"$usuario","pin":"$pin"}""")
-        val usuarioId = JsonDelPos.parseToJsonElement(sesion).jsonObject.getValue("usuarioId").jsonPrimitive.content
-        comoLaCaja("api/ventas/${venta.id}/cancelacion", llaveCaja, """{"usuarioId":"$usuarioId","cajaId":"$cajaId","motivo":"Prueba"}""")
+        // La caja la cancela, con su llave y la sesión de quien entró (auditoría 2, 2G, decisión 4). Escribiendo el usuario
+        // (`api/sesion`) solo se entra desde la misma PC del servicio, que es donde corre esta prueba (POS_URL en 127.0.0.1); desde
+        // otro equipo la caja entra con su ficha (`api/cajas/{id}/sesion`), por TLS. La sesión vuelve en `X-Sesion`.
+        val (entrada, sesion) = comoLaCaja("api/sesion", llaveCaja!!, """{"usuario":"$usuario","pin":"$pin"}""")
+        val usuarioId = JsonDelPos.parseToJsonElement(entrada).jsonObject.getValue("usuarioId").jsonPrimitive.content
+        comoLaCaja("api/ventas/${venta.id}/cancelacion", llaveCaja, """{"usuarioId":"$usuarioId","cajaId":"$cajaId","motivo":"Prueba"}""", sesion)
 
         val despues = cliente.estadoDelCobro(direccion, alta.llave, celular, id)
         val otraVez = cliente.cobrar(direccion, alta.llave, celular, solicitud)
@@ -295,16 +307,20 @@ class ContraElPosTest {
         assertTrue(otraVez.cancelada)
     }
 
-    /** Una llamada como la hace la caja, con su llave: lo que el celular no hace (abrir sesión, cancelar). */
-    private fun comoLaCaja(ruta: String, llave: String, cuerpo: String): String {
+    /**
+     * Una llamada como la hace la caja, con su llave (y [sesion], la de quien entró, si la hay): lo que el celular no hace (abrir
+     * sesión, cancelar). Lo que contestó y la sesión que vino en `X-Sesion`, si vino.
+     */
+    private fun comoLaCaja(ruta: String, llave: String, cuerpo: String, sesion: String? = null): Pair<String, String?> {
         val pedido = Request.Builder().url(url!!.trimEnd('/') + "/" + ruta)
             .header(ClienteCaja.ENCABEZADO_LLAVE, llave)
+            .apply { if (sesion != null) header("X-Sesion", sesion) }
             .post(cuerpo.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         return ClienteCaja.clienteBase().newCall(pedido).execute().use { r ->
             val texto = r.body?.string().orEmpty()
             assertTrue("La caja, en $ruta: ${r.code} $texto", r.isSuccessful)
-            texto
+            texto to r.header("X-Sesion")
         }
     }
 
@@ -312,8 +328,9 @@ class ContraElPosTest {
     @Test
     fun `poner, ver, bajar y quitar la foto de un producto se entienden tal cual`() = runBlocking {
         assumeTrue("Sin POS_URL no corre", url != null)
-        val direccion = RedLocal.direccionDe(url!!)!!
         val cliente = ClienteCaja()
+        // Por TLS (auditoría 2, A6-12), con la llave del certificado que se vio: el alta ya solo va cifrada.
+        val direccion = cliente.cifradaDe(RedLocal.direccionDe(url!!)!!)
         val sucursal = cliente.opcionesDeAlta(direccion, usuario, pin)[0]
         val alta = cliente.darDeAlta(direccion, SolicitudAltaCaja(usuario, pin, sucursal.id, null, "Celular de prueba", Conexion.seriePropuesta(sucursal.cajas), "Prueba JVM"))
         val celular = alta.caja.id
