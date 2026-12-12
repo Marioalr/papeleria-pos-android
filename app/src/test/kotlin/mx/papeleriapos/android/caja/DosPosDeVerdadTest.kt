@@ -44,8 +44,10 @@ class DosPosDeVerdadTest {
         var encontradas = listOf(d1, d2)
         val c = Conexion(almacenAlta, AlmacenCopia(carpeta), cliente, "Prueba JVM", descubrir = { encontradas }, hilo = Dispatchers.Unconfined)
         suspend fun enlazar(d: Direccion): Alta {
-            val s = c.opcionesDeAlta(d, usuario, pin)[0]
-            val a = c.darDeAlta(d, usuario, pin, s.id, "Celular de prueba", Conexion.seriePropuesta(s.cajas))
+            // Por TLS (auditoría 2, A6-12): cada POS en su puerto cifrado (POS_PUERTO_CIFRADO y POS_PUERTO_CIFRADO_2, o el HTTP + 2).
+            val abierta = c.abrirAlta(d, puertoCifradoDe(d, if (d == d1) "POS_PUERTO_CIFRADO" else "POS_PUERTO_CIFRADO_2"))
+            val s = c.opcionesDeAlta(abierta, usuario, pin)[0]
+            val a = c.darDeAlta(abierta, usuario, pin, s.id, "Celular de prueba", Conexion.seriePropuesta(s.cajas))
             withTimeout(60_000) { c.copia.filterNotNull().first { it.caja.id.equals(a.caja.id, ignoreCase = true) } }
             return a
         }

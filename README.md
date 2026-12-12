@@ -21,8 +21,10 @@ que hoy pasa por el lector de la caja.
 > nada sale a cobrar ni a una caja sin quedar guardado antes en el celular, y un ticket ya cobrado se reconoce al abrirla. Lo
 > que se escanea mientras sale un cobro, un ticket a una caja o un conteo se queda en la lista.
 >
-> **La red:** solo habla con la caja principal de la sucursal en uso, en una dirección privada y por HTTP
-> (`caja/RedLocal.kt`). Fuera de la tienda sale solo para actualizarse, a GitHub, por HTTPS y cuando el dueño toca
+> **La red:** solo habla con la caja principal de la sucursal en uso, en una dirección privada (`caja/RedLocal.kt`), por TLS
+> y solo con la llave de la caja principal que guardó al darse de alta (`caja/LlaveFijada.kt`); por HTTP, solo con una caja
+> principal de antes que prueba quién es con la firma de esa llave, y nunca después de haber hablado cifrado con ella. El
+> alta ya solo va cifrada. Fuera de la tienda sale solo para actualizarse, a GitHub, por HTTPS y cuando el dueño toca
 > «Buscar versión nueva» (`actualizar/ClienteGithub.kt`). **Sus permisos** (`app/src/main/AndroidManifest.xml`): la
 > cámara, la vibración, Internet (para la caja), la huella (para entrar) e instalar su propia actualización; nada más.
 

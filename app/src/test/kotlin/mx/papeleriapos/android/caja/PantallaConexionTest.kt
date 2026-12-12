@@ -1,6 +1,9 @@
 package mx.papeleriapos.android.caja
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -10,6 +13,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.first
 import mx.papeleriapos.android.tema.TemaEscaner
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,6 +36,10 @@ class PantallaConexionTest {
         compose.onNodeWithTag("sin-bloqueo").assertExists()
     }
 
+    /** Lo que deja abrir el alta por TLS: la llave del certificado que se vio y lo que dijo `api/estado`. */
+    private fun abierta(ip: String = "192.168.1.10") =
+        AltaAbierta(Direccion(ip), RedLocal.PUERTO_CIFRADO, ServicioDePrueba().llavePublica, EstadoServicioDto(servicio = "Papelería POS", version = "1.0"))
+
     @Test
     fun `los pasos del alta se dibujan y una ip que no es privada se rechaza`() {
         val paso = androidx.compose.runtime.mutableStateOf<PasoAlta>(PasoAlta.Buscar())
@@ -47,8 +55,9 @@ class PantallaConexionTest {
                         escribirIp = { ip = it; paso.value = (paso.value as PasoAlta.Buscar).copy(ipEscrita = it) },
                         elegir = { d ->
                             val b = paso.value as PasoAlta.Buscar
-                            paso.value = if (d == null && RedLocal.direccionDe(b.ipEscrita) == null) b.copy(error = "Escribe la IP de la caja principal") else PasoAlta.Pin(RedLocal.direccionDe(b.ipEscrita)!!, "1.0")
+                            paso.value = if (d == null && RedLocal.direccionDe(b.ipEscrita) == null) b.copy(error = "Escribe la IP de la caja principal") else PasoAlta.Pin(abierta(b.ipEscrita))
                         },
+                        confirmarHuella = { paso.value = (paso.value as PasoAlta.Pin).copy(huellaConfirmada = true) },
                     ),
                 )
             }
@@ -59,9 +68,18 @@ class PantallaConexionTest {
         compose.onNodeWithTag("conexion-aviso").assertIsDisplayed()
         paso.value = PasoAlta.Buscar(ipEscrita = "192.168.1.10")
         compose.onNodeWithTag("usar-ip").performClick()
-        compose.onNodeWithTag("alta-usuario").assertIsDisplayed()
-        compose.onNodeWithTag("alta-pin").assertIsDisplayed()
-        paso.value = PasoAlta.Datos(Direccion("192.168.1.10"), "luis", "1234", listOf(SucursalAltaDto("s1", "Matriz", listOf(CajaAltaDto("c1", "Caja 1", "A")))), "s1", "Celular de Luis", "CEL")
+        // Primero la huella larga de la llave que se vio; el usuario y el PIN, apagados hasta que el dueño dice que coincide.
+        val huella = (paso.value as PasoAlta.Pin).abierta.huella
+        assertTrue(huella, Regex("[0-9A-Z]{4}(-[0-9A-Z]{4}){4}").matches(huella))
+        compose.onNodeWithTag("alta-huella").assertTextEquals(huella)
+        compose.onNodeWithTag("alta-usuario").assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithTag("alta-pin").assertIsNotEnabled()
+        compose.onNodeWithTag("alta-continuar").assertIsNotEnabled()
+        compose.onNodeWithTag("huella-si").performClick()
+        compose.onNodeWithTag("alta-usuario").assertIsEnabled()
+        compose.onNodeWithTag("alta-pin").assertIsEnabled()
+        compose.onNodeWithTag("huella-si").assertDoesNotExist()
+        paso.value = PasoAlta.Datos(abierta(), "luis", "1234", listOf(SucursalAltaDto("s1", "Matriz", listOf(CajaAltaDto("c1", "Caja 1", "A")))), "s1", "Celular de Luis", "CEL")
         compose.onNodeWithTag("alta-nombre").assertIsDisplayed()
         compose.onNodeWithTag("alta-serie").assertIsDisplayed()
         compose.onNodeWithTag("alta-dar").assertIsDisplayed()
@@ -150,6 +168,30 @@ class PantallaConexionTest {
         compose.onNodeWithText("Sin conexión").assertIsDisplayed()
         compose.onNodeWithTag("conexion-causa").assertIsDisplayed()
         compose.onNodeWithText(causa).assertIsDisplayed()
+    }
+
+    @Test
+    fun `con alta se ve si va cifrado y la huella de la caja principal`() {
+        val servicio = ServicioDePrueba()
+        val base = Alta(Direccion("192.0.2.10"), CajaDto("c9", "Celular", "CEL", "s1", "Matriz"), "Prueba", "dueno", "LLAVE", servicio.llavePublica, 1L)
+        val estado = androidx.compose.runtime.mutableStateOf(EstadoConexion(alta = base.copy(llaveNueva = true, yaHabloTls = true), leida = true))
+        compose.setContent {
+            TemaEscaner { ContenidoConexion(estado.value, PasoAlta.Buscar(), hayBloqueo = true, alAbrirSeguridad = {}, acciones = AccionesAlta()) }
+        }
+        // Por TLS: la huella larga para compararla con la de Configuración › Cajas, sin avisos.
+        compose.onNodeWithText("Sí, solo con la llave de la caja principal").assertExists()
+        compose.onNodeWithText(HuellaLarga.de(servicio.llavePublica)!!).assertExists()
+        compose.onNodeWithTag("conexion-sin-cifrar").assertDoesNotExist()
+        compose.onNodeWithTag("conexion-sin-llave").assertDoesNotExist()
+        // Una caja principal de antes, que probó con su firma por HTTP.
+        estado.value = EstadoConexion(alta = base, leida = true, sinCifrar = true)
+        compose.onNodeWithText("No: la caja principal todavía no habla cifrado").assertExists()
+        compose.onNodeWithTag("conexion-sin-cifrar").assertExists()
+        // Un alta de antes de que el servicio tuviera llave: no hay con qué fijar TLS; se da de alta otra vez.
+        estado.value = EstadoConexion(alta = base.copy(llaveDelServicio = null), leida = true, sinCifrar = true)
+        compose.onNodeWithText("Sin guardar").assertExists()
+        compose.onNodeWithTag("conexion-sin-llave").assertExists()
+        compose.onNodeWithTag("conexion-sin-cifrar").assertDoesNotExist()
     }
 
     private fun androidx.compose.ui.test.junit4.ComposeTestRule.onAllNodesCount(etiqueta: String): Int =

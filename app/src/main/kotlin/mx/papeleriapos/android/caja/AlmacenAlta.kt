@@ -2,14 +2,25 @@ package mx.papeleriapos.android.caja
 
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import kotlinx.serialization.Serializable
 
 /**
  * El alta de este celular como caja (docs/celular-como-caja.md, «Dar de alta el celular»): dónde está la caja
  * principal, qué caja es este celular y su llave. La llave solo vive aquí (cifrada en disco) y en el encabezado de cada
  * llamada; nunca en el registro ni en los CSV.
  *
+ * @param direccion La IP de la caja principal y su puerto HTTP (el que dice el descubrimiento por UDP). Por TLS se le habla en
+ * la misma IP, en [puertoCifrado] ([destino]).
  * @param usuario Con qué usuario se dio de alta (su nombre de usuario, nunca su PIN): para cuando algo pida quién.
- * @param llaveDelServicio La llave pública del servicio que dio de alta, para reconocerlo si cambia de IP ([Identidad]); null con un servicio de antes.
+ * @param llaveDelServicio La llave pública del servicio que dio de alta: la única que se acepta en su certificado TLS
+ * ([LlaveFijada]) y la que firma la identidad ([Identidad]); null con un alta de antes de que el servicio tuviera llave, que no
+ * tiene contra qué fijar TLS y se da de alta otra vez.
+ * @param puertoCifrado El puerto TLS de la caja principal (auditoría 2, A6-12): el de siempre o el que dijo al probar quién es.
+ * @param llaveNueva La llave de este celular ya es de la forma nueva: la dio un alta por TLS o se estrenó (decisión 2 del POS). Con
+ * una de antes, por TLS solo se puede estrenar la nueva.
+ * @param yaHabloTls Ya habló por TLS con su caja principal: desde entonces no baja nunca a HTTP (ni a la identidad versión 1).
+ * @param llavePorEstrenar La llave nueva mientras se estrena: se guarda junto a la de ahora antes de pedirle al servicio que la
+ * acepte; si algo se corta, al volver se ve cuál de las dos sirve.
  */
 data class Alta(
     val direccion: Direccion,
@@ -19,7 +30,20 @@ data class Alta(
     val llave: String,
     val llaveDelServicio: String?,
     val altaEn: Long,
-)
+    val puertoCifrado: Int = RedLocal.PUERTO_CIFRADO,
+    val llaveNueva: Boolean = false,
+    val yaHabloTls: Boolean = false,
+    val llavePorEstrenar: String? = null,
+) {
+    /** Por TLS: con la llave del servicio guardada y la de este celular ya nueva (como `ConexionCaja.PorTls` de la caja). */
+    val porTls: Boolean get() = llaveDelServicio != null && llaveNueva
+
+    /** A dónde van las llamadas con la llave: la red cifrada con la llave del servicio fijada ([porTls]), o el HTTP de antes. */
+    val destino: Direccion get() = if (porTls) direccion.cifrada(puertoCifrado, llaveDelServicio!!) else direccion
+
+    /** Sin las llaves: el `toString` de una data class las escribiría enteras si algún día esto llega a un registro. */
+    override fun toString(): String = "Alta(caja=${caja.id}, direccion=$direccion, porTls=$porTls)"
+}
 
 /**
  * Las altas de este celular en las preferencias de la app (`conexion.xml`), cada una con su llave cifrada por [Cifrador]:
@@ -31,6 +55,12 @@ data class Alta(
  *
  * Junto, sin nada de la caja, el aviso de que una caja le quitó el acceso a este celular ([leerAviso]): se queda hasta que
  * el dueño lo ve en Ajustes › La conexión o vuelve a dar de alta, aunque la app se reinicie.
+ *
+ * La red cifrada de cada alta (auditoría 2, A6-12: la llave del servicio, el puerto TLS, si la llave de este celular ya es nueva
+ * y si ya habló TLS) va junta y cifrada por [Cifrador], como la llave: la llave del servicio es pública, pero es la que se fija
+ * en TLS, y «ya habló TLS» es lo que impide bajar a HTTP; con AES-GCM nadie las cambia en el archivo sin la llave del Keystore.
+ * La llave por estrenar, cifrada aparte, como la de ahora. Un alta de antes (la llave del servicio en claro, sin lo demás) se
+ * lee como una de antes de TLS y se guarda ya cifrada la siguiente vez que algo cambia.
  */
 class AlmacenAlta(private val prefs: SharedPreferences, private val cifrador: Cifrador) {
     /** El alta activa; null si no hay ninguna activa (o la suya ya no se puede descifrar: entonces se quita). */
@@ -57,6 +87,16 @@ class AlmacenAlta(private val prefs: SharedPreferences, private val cifrador: Ci
         }
         fun texto(campo: String) = prefs.getString("$campo.$id", null)
         val ip = texto(IP) ?: return null
+        val red = texto(RED)?.let { cifrado ->
+            val claro = cifrador.descifrar(cifrado)
+            val leida = claro?.let { runCatching { JsonDelPos.decodeFromString(RedGuardada.serializer(), it) }.getOrNull() }
+            if (leida == null) {
+                // Sin poder leerla no se sabe con qué llave fijar TLS ni si ya habló cifrado: como la llave, el alta se quita.
+                quitar(id, aviso = leerAviso())
+                return null
+            }
+            leida
+        } ?: RedGuardada(llaveDelServicio = texto(LLAVE_SERVICIO))
         return Alta(
             direccion = Direccion(ip, prefs.getInt("$PUERTO.$id", RedLocal.PUERTO_HTTP)),
             caja = CajaDto(
@@ -70,8 +110,12 @@ class AlmacenAlta(private val prefs: SharedPreferences, private val cifrador: Ci
             equipo = texto(EQUIPO).orEmpty(),
             usuario = texto(USUARIO).orEmpty(),
             llave = llave,
-            llaveDelServicio = texto(LLAVE_SERVICIO),
+            llaveDelServicio = red.llaveDelServicio,
             altaEn = prefs.getLong("$ALTA_EN.$id", 0),
+            puertoCifrado = red.puertoCifrado,
+            llaveNueva = red.llaveNueva,
+            yaHabloTls = red.yaHabloTls,
+            llavePorEstrenar = texto(LLAVE_POR_ESTRENAR)?.let(cifrador::descifrar)?.ifEmpty { null },
         )
     }
 
@@ -97,8 +141,22 @@ class AlmacenAlta(private val prefs: SharedPreferences, private val cifrador: Ci
         putString("$SUCURSAL.$id", alta.caja.sucursal)
         putString("$EQUIPO.$id", alta.equipo)
         putString("$USUARIO.$id", alta.usuario)
-        if (alta.llaveDelServicio != null) putString("$LLAVE_SERVICIO.$id", alta.llaveDelServicio) else remove("$LLAVE_SERVICIO.$id")
+        val red = RedGuardada(alta.llaveDelServicio, alta.puertoCifrado, alta.llaveNueva, alta.yaHabloTls)
+        putString("$RED.$id", cifrador.cifrar(JsonDelPos.encodeToString(RedGuardada.serializer(), red)))
+        // La de antes, en claro: ya va en la red cifrada.
+        remove("$LLAVE_SERVICIO.$id")
+        if (alta.llavePorEstrenar != null) putString("$LLAVE_POR_ESTRENAR.$id", cifrador.cifrar(alta.llavePorEstrenar)) else remove("$LLAVE_POR_ESTRENAR.$id")
         putLong("$ALTA_EN.$id", alta.altaEn)
+    }
+
+    /**
+     * Lo que cambió de un alta ya guardada (la llave de este celular estrenada o por estrenar, la llave del servicio después de un
+     * cambio firmado, la dirección, «ya habló TLS»), sin tocar cuál está activa. Si ya no está (se olvidó mientras), nada.
+     */
+    fun actualizar(alta: Alta) {
+        val id = clave(alta.caja.id)
+        if (id !in ids()) return
+        prefs.edit(commit = true) { escribir(id, alta) }
     }
 
     /** Deja activa el alta de esa caja (otra sucursal); false si no está guardada. */
@@ -195,11 +253,23 @@ class AlmacenAlta(private val prefs: SharedPreferences, private val cifrador: Ci
         private const val SUCURSAL = "sucursal"
         private const val EQUIPO = "equipo"
         private const val USUARIO = "usuario"
+        /** La llave del servicio en claro, como la guardaban las altas de antes de la red cifrada: solo se lee. */
         private const val LLAVE_SERVICIO = "llave_servicio"
+        private const val RED = "red_cifrada"
+        private const val LLAVE_POR_ESTRENAR = "llave_por_estrenar"
         private const val ALTA_EN = "alta_en"
         private const val AVISO = "aviso"
         private const val ENLACES = "enlaces"
         private const val ACTIVO = "activo"
-        private val CAMPOS = listOf(LLAVE, IP, PUERTO, CAJA_ID, CAJA_NOMBRE, SERIE, SUCURSAL_ID, SUCURSAL, EQUIPO, USUARIO, LLAVE_SERVICIO, ALTA_EN)
+        private val CAMPOS = listOf(LLAVE, IP, PUERTO, CAJA_ID, CAJA_NOMBRE, SERIE, SUCURSAL_ID, SUCURSAL, EQUIPO, USUARIO, LLAVE_SERVICIO, RED, LLAVE_POR_ESTRENAR, ALTA_EN)
     }
 }
+
+/** La red cifrada de un alta, como se guarda (cifrada) en las preferencias. */
+@Serializable
+private data class RedGuardada(
+    val llaveDelServicio: String? = null,
+    val puertoCifrado: Int = RedLocal.PUERTO_CIFRADO,
+    val llaveNueva: Boolean = false,
+    val yaHabloTls: Boolean = false,
+)

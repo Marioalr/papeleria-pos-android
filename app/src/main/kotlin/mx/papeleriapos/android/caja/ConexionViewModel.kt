@@ -16,6 +16,10 @@ import java.io.IOException
  * Los pasos del alta (docs/celular-como-caja.md, «Dar de alta el celular», como la caja de Windows): encontrar la caja
  * principal, el usuario y el PIN de quien da de alta, el nombre y la serie de esta caja, listo. Cada paso guarda lo que
  * se escribió y lo que contestó el servicio; [error] es lo último que salió mal, tal cual lo dijo el servicio.
+ *
+ * Desde la red cifrada (auditoría 2, A6-12; decisión 1 del POS) todo el alta va por TLS: al elegir la caja principal se abre
+ * su red cifrada y se enseña la huella larga de la llave de su certificado; el PIN no se puede escribir hasta que el dueño
+ * dice que coincide con la de Configuración › Cajas de la caja principal.
  */
 sealed interface PasoAlta {
     val trabajando: Boolean
@@ -32,19 +36,26 @@ sealed interface PasoAlta {
         override val error: String? = null,
     ) : PasoAlta
 
-    /** 2. El POS en [direccion] (versión [version]): el usuario y el PIN de quien da de alta. */
+    /**
+     * 2. El POS ya contestó por TLS ([abierta]): primero la huella larga de su llave, que el dueño compara con la de la caja
+     * principal ([huellaConfirmada]); hasta entonces no se escribe el usuario ni el PIN. Luego, el usuario y el PIN de quien da de
+     * alta, que van por esa misma red cifrada, solo con esa llave.
+     */
     data class Pin(
-        val direccion: Direccion,
-        val version: String,
+        val abierta: AltaAbierta,
+        val huellaConfirmada: Boolean = false,
         val usuario: String = "",
         val pin: String = "",
         override val trabajando: Boolean = false,
         override val error: String? = null,
-    ) : PasoAlta
+    ) : PasoAlta {
+        val direccion: Direccion get() = abierta.direccion
+        val version: String get() = abierta.estado.version
+    }
 
     /** 3. La sucursal (si hay más de una), el nombre y la serie de esta caja; las cajas que ya hay se ven para no repetir serie. */
     data class Datos(
-        val direccion: Direccion,
+        val abierta: AltaAbierta,
         val usuario: String,
         val pin: String,
         val sucursales: List<SucursalAltaDto>,
@@ -54,6 +65,7 @@ sealed interface PasoAlta {
         override val trabajando: Boolean = false,
         override val error: String? = null,
     ) : PasoAlta {
+        val direccion: Direccion get() = abierta.direccion
         val sucursal: SucursalAltaDto? get() = sucursales.firstOrNull { it.id == sucursalId }
     }
 
@@ -138,7 +150,10 @@ class ConexionViewModel(app: Application, private val conexion: Conexion) : Andr
 
     fun escribirIp(texto: String) = _paso.update { if (it is PasoAlta.Buscar) it.copy(ipEscrita = texto, error = null) else it }
 
-    /** Se eligió una dirección (o se escribió): se revisa que ahí conteste el POS y que dé de alta. */
+    /**
+     * Se eligió una dirección (o se escribió): se abre su red cifrada, se revisa que ahí conteste el POS y que dé de alta, y se
+     * enseña la huella de su llave. Si no contesta cifrado, el alta no sigue: nunca baja a HTTP.
+     */
     fun elegir(direccion: Direccion?) {
         val b = _paso.value as? PasoAlta.Buscar ?: return
         val d = direccion ?: RedLocal.direccionDe(b.ipEscrita)
@@ -149,12 +164,15 @@ class ConexionViewModel(app: Application, private val conexion: Conexion) : Andr
         _paso.value = b.copy(trabajando = true, error = null)
         trabajo = viewModelScope.launch {
             try {
-                val e = conexion.revisar(d)
+                val abierta = conexion.abrirAlta(d)
+                val e = abierta.estado
                 _paso.value = when {
                     e.unaSolaCaja -> b.copy(trabajando = false, error = "Esa caja principal se instaló como «La única caja» y no da de alta otros equipos.")
                     e.tiendaNueva -> b.copy(trabajando = false, error = "En esa caja principal todavía no hay tienda: primero se crea ahí.")
-                    else -> PasoAlta.Pin(d, e.version)
+                    else -> PasoAlta.Pin(abierta)
                 }
+            } catch (e: NoSeMando) {
+                _paso.value = b.copy(trabajando = false, error = e.message)
             } catch (e: ErrorDelPos) {
                 _paso.value = b.copy(trabajando = false, error = e.message)
             } catch (e: IOException) {
@@ -163,12 +181,26 @@ class ConexionViewModel(app: Application, private val conexion: Conexion) : Andr
         }
     }
 
-    fun escribirUsuario(texto: String) = _paso.update { if (it is PasoAlta.Pin) it.copy(usuario = texto, error = null) else it }
-    fun escribirPin(texto: String) = _paso.update { if (it is PasoAlta.Pin) it.copy(pin = texto.filter(Char::isDigit).take(6), error = null) else it }
+    /** El dueño comparó la huella con la de la caja principal y es la misma: ya se puede escribir el usuario y el PIN. */
+    fun confirmarHuella() = _paso.update { if (it is PasoAlta.Pin && !it.trabajando) it.copy(huellaConfirmada = true, error = null) else it }
 
-    /** Con el usuario y el PIN, las sucursales y sus cajas; se propone el nombre y la serie. */
+    /** La huella no es la de la caja principal: de regreso a buscarla, sin haber mandado nada. */
+    fun huellaNoCoincide() {
+        val p = _paso.value as? PasoAlta.Pin ?: return
+        trabajo?.cancel()
+        _paso.value = PasoAlta.Buscar(ipEscrita = p.direccion.toString(), encontradas = listOf(p.direccion), busco = true, error = HUELLA_NO_COINCIDE)
+    }
+
+    fun escribirUsuario(texto: String) = _paso.update { if (it is PasoAlta.Pin && it.huellaConfirmada) it.copy(usuario = texto, error = null) else it }
+    fun escribirPin(texto: String) = _paso.update { if (it is PasoAlta.Pin && it.huellaConfirmada) it.copy(pin = texto.filter(Char::isDigit).take(6), error = null) else it }
+
+    /** Con el usuario y el PIN, las sucursales y sus cajas; se propone el nombre y la serie. Solo con la huella ya comparada. */
     fun identificarse() {
         val p = _paso.value as? PasoAlta.Pin ?: return
+        if (!p.huellaConfirmada) {
+            _paso.value = p.copy(error = "Primero compara la huella con la de la caja principal.")
+            return
+        }
         if (p.usuario.isBlank() || p.pin.isBlank()) {
             _paso.value = p.copy(error = "Escribe tu usuario y tu PIN del POS.")
             return
@@ -176,17 +208,19 @@ class ConexionViewModel(app: Application, private val conexion: Conexion) : Andr
         _paso.value = p.copy(trabajando = true, error = null)
         trabajo = viewModelScope.launch {
             try {
-                val sucursales = conexion.opcionesDeAlta(p.direccion, p.usuario, p.pin)
+                val sucursales = conexion.opcionesDeAlta(p.abierta, p.usuario, p.pin)
                 if (sucursales.isEmpty()) {
                     _paso.value = p.copy(trabajando = false, error = "El POS no tiene sucursales todavía.")
                     return@launch
                 }
                 val primera = sucursales[0]
                 _paso.value = PasoAlta.Datos(
-                    p.direccion, p.usuario.trim(), p.pin, sucursales, primera.id,
+                    p.abierta, p.usuario.trim(), p.pin, sucursales, primera.id,
                     nombre = Conexion.nombrePropuesto(p.usuario), serie = Conexion.seriePropuesta(primera.cajas),
                 )
             } catch (e: ErrorDelPos) {
+                _paso.value = p.copy(trabajando = false, error = e.message)
+            } catch (e: NoSeMando) {
                 _paso.value = p.copy(trabajando = false, error = e.message)
             } catch (e: IOException) {
                 _paso.value = p.copy(trabajando = false, error = noContesto(p.direccion, "Las opciones del alta no contestaron", e))
@@ -216,10 +250,13 @@ class ConexionViewModel(app: Application, private val conexion: Conexion) : Andr
         _paso.value = d.copy(trabajando = true, error = null)
         trabajo = viewModelScope.launch {
             try {
-                val alta = conexion.darDeAlta(d.direccion, d.usuario, d.pin, d.sucursalId, d.nombre, d.serie)
+                val alta = conexion.darDeAlta(d.abierta, d.usuario, d.pin, d.sucursalId, d.nombre, d.serie)
                 _enlazando.value = false
                 _paso.value = PasoAlta.Listo(alta)
             } catch (e: ErrorDelPos) {
+                _paso.value = d.copy(trabajando = false, error = e.message)
+            } catch (e: NoSeMando) {
+                // La llave del servicio de la respuesta no es la del certificado: no se guardó nada.
                 _paso.value = d.copy(trabajando = false, error = e.message)
             } catch (e: IOException) {
                 _paso.value = d.copy(trabajando = false, error = noContesto(d.direccion, "El alta no contestó", e))
@@ -240,9 +277,15 @@ class ConexionViewModel(app: Application, private val conexion: Conexion) : Andr
         _paso.update { p ->
             when (p) {
                 is PasoAlta.Pin -> PasoAlta.Buscar(ipEscrita = p.direccion.toString(), encontradas = listOf(p.direccion), busco = true)
-                is PasoAlta.Datos -> PasoAlta.Pin(p.direccion, "", usuario = p.usuario)
+                is PasoAlta.Datos -> PasoAlta.Pin(p.abierta, huellaConfirmada = true, usuario = p.usuario)
                 else -> p
             }
         }
+    }
+
+    companion object {
+        const val HUELLA_NO_COINCIDE =
+            "La huella no es la de la caja principal: no se mandó tu PIN. Revisa que sea su IP; si lo es y la huella no coincide, " +
+                "algo en la red se está haciendo pasar por ella: no des de alta el celular."
     }
 }
