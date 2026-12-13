@@ -388,4 +388,37 @@ class ConfirmadorTest {
         c.cuadro(l); assertFalse(c.yaLeidoEnCuadro)
         assertNotNull(c.cuadro(l))
     }
+
+    @Test
+    fun `al pausar con el codigo a la vista no vuelve a contar al regresar hasta que salga`() {
+        val c = Confirmador(ReglasConfirmacion(msParaRepetirAVista = 0))
+        val a = lectura("7509993456786") to centro
+        val b = lectura("7509990000012") to centro
+        c.cuadro(a); assertNotNull(c.cuadro(a))
+
+        // La app se va a segundo plano (o se pausa por inactividad) y regresa minutos después con el mismo código aún frente a la cámara.
+        c.pausar()
+        t += 600_000_000_000L
+        assertNull(c.cuadro(a))
+        assertTrue(c.yaLeidoEnCuadro)
+        assertNull(c.cuadro(a))
+        assertNull(c.cuadro(a))
+
+        // Aunque hubiera empezado a ausentarse antes de la pausa, el tiempo pausado no cuenta: debe salir >= 500 ms tras volver.
+        c.vacios(400)
+        c.pausar()
+        t += 600_000_000_000L
+        assertNull(c.cuadro(a))
+        assertTrue(c.yaLeidoEnCuadro)
+
+        // Si después de regresar el código sí sale de la mira >= 500 ms, al volver cuenta otra vez.
+        c.vacios(600)
+        assertNull(c.cuadro(a))
+        assertNotNull(c.cuadro(a))
+
+        // Otro código sí entra de inmediato al volver de la pausa.
+        c.pausar()
+        c.cuadro(b)
+        assertNotNull(c.cuadro(b))
+    }
 }

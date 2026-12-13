@@ -91,7 +91,7 @@ class MandarConteoTest {
         override suspend fun mandarConteo(solicitud: SolicitudMandarConteo): ConteoMandadoDto {
             mandadas.add(solicitud)
             fallaAlMandar?.let { throw it }
-            return ConteoMandadoDto(solicitud.id, solicitud.destino, caja = "Caja 2", estado = "recibida", productos = 1)
+            return ConteoMandadoDto(solicitud.id, solicitud.destino, caja = "Caja 2", estado = "recibida", productos = solicitud.renglones.size)
         }
         override suspend fun conteosMandados(): List<ConteoMandadoDto> = emptyList()
     }
@@ -199,5 +199,63 @@ class MandarConteoTest {
     companion object {
         /** 2026-11-22 17:40:00 UTC. */
         const val HORA = 1_795_369_200_000L
+    }
+
+    @Test
+    fun `mas de 500 renglones se parten en lotes de hasta 500 sin partir un mismo producto y llegan todos`() = runTest(StandardTestDispatcher()) {
+        val productos = (1..1_250).map { i ->
+            Producto("var-$i", "Producto $i", "Escolar", listOf(Escala(1, 1000)), 10.0, codigo = "750999${i.toString().padStart(7, '0')}")
+        }
+        // Añadimos dos presentaciones del mismo producto justo alrededor del límite 500 para comprobar que no se separan.
+        val pieza = Producto(
+            "var-compartida", "Lápiz compartido", "Escolar", listOf(Escala(1, 550)), 100.0, codigo = "7509999000011",
+            cobro = Cobro(emptyList(), Presentacion(id = "pres-p", varianteId = "var-compartida", factor = Cantidad.piezas(1)), "s1"),
+        )
+        val caja = Producto(
+            "var-compartida/pres-c", "Lápiz compartido caja", "Escolar", listOf(Escala(1, 5400)), 100.0, piezas = 12, base = "var-compartida",
+            codigo = "7509999000028",
+            cobro = Cobro(emptyList(), Presentacion(id = "pres-c", varianteId = "var-compartida", factor = Cantidad.piezas(12)), "s1"),
+        )
+        val todos = productos + pieza + caja
+        val porCodigo = HashMap<String, List<String>>()
+        for (p in todos) p.codigo?.let { porCodigo[it] = listOf(p.clave) }
+        val cat = CatalogoDeProductos.deCopia(todos, porCodigo, emptyList(), emptyList(), emptyList(), emptyMap(), 1)
+
+        var lista = ListaLecturas()
+        for (i in 1..499) {
+            val p = productos[i - 1]
+            lista = lista.sumar(p.codigo!!, Simbologia.EAN_13, HORA + i, clave = p.clave)
+        }
+        // En orden inverso al escanear: las dos presentaciones de var-compartida caen juntas cerca del borde 500.
+        lista = lista.sumar(pieza.codigo!!, Simbologia.EAN_13, HORA + 500, clave = pieza.clave)
+        lista = lista.sumar(caja.codigo!!, Simbologia.EAN_13, HORA + 501, clave = caja.clave)
+        for (i in 500..1_250) {
+            val p = productos[i - 1]
+            lista = lista.sumar(p.codigo!!, Simbologia.EAN_13, HORA + 1000 + i, clave = p.clave)
+        }
+
+        val renglones = renglonesDelConteo(lista, cat)
+        assertEquals(1_252, renglones.size)
+        val lotes = partirConteoEnLotes(renglones)
+        assertEquals(3, lotes.size)
+        assertTrue(lotes.all { it.size <= MAX_RENGLONES_CONTEO })
+        assertEquals(1_252, lotes.sumOf { it.size })
+        // Ambas presentaciones de var-compartida quedaron en el mismo lote.
+        val lotesConCompartida = lotes.count { lote -> lote.any { it.varianteId == "var-compartida" } }
+        assertEquals(1, lotesConCompartida)
+
+        val canal = Canal(listOf(caja2))
+        val contador = Contador(canal, this, { null }, {}, IdDeConteo.enMemoria())
+        contador.cargar()
+        advanceUntilIdle()
+        var aviso: ConteoMandadoDto? = null
+        contador.mandar(lista, cat) { dto, _ -> aviso = dto }
+        advanceUntilIdle()
+
+        assertEquals(3, canal.mandadas.size)
+        assertEquals(3, canal.mandadas.map { it.id }.distinct().size)
+        assertEquals(1_252, canal.mandadas.sumOf { it.renglones.size })
+        assertNull(contador.estado.value.error)
+        assertEquals(1_252, aviso!!.productos)
     }
 }

@@ -70,9 +70,23 @@ data class EstadoConexion(
      * auditoría 2, A6-12): «Sin cifrar: actualiza la caja principal». Falso por TLS y mientras no se sabe.
      */
     val sinCifrar: Boolean = false,
+    /** El servicio de la caja principal es de una versión anterior sin acuerdo de versiones compatible (auditoría 2, A5-05). */
+    val posDesactualizado: Boolean = false,
+    /** La caja principal rechazó esta versión de la app (426 / actualiza-app): hay que actualizar la app. */
+    val actualizaApp: Boolean = false,
+    /** La versión que dijo la caja principal en el último alta o latido. */
+    val versionPos: String? = null,
 ) {
     /** Las sucursales enlazadas que no son la activa: a las que se puede cambiar. */
     val otras: List<Enlace> get() = enlaces.filter { e -> !e.cajaId.equals(alta?.caja?.id, ignoreCase = true) }
+
+    /** Aviso visible (no bloqueante) cuando falta actualizar la app o el POS de la tienda. */
+    val avisoVersion: String?
+        get() = when {
+            actualizaApp -> Conexion.AVISO_ACTUALIZA_APP
+            posDesactualizado -> Conexion.AVISO_ACTUALIZA_POS
+            else -> null
+        }
 }
 
 /**
@@ -155,7 +169,7 @@ class NoSeMando(mensaje: String, val codigo: String? = null, val sinRed: Boolean
  * después por UDP), el puerto TLS, lo que dijo `api/estado` y la llave del certificado de ese saludo, la única con que siguen el
  * usuario y el PIN.
  */
-data class AltaAbierta(val direccion: Direccion, val puertoCifrado: Int, val llaveVista: String, val estado: EstadoServicioDto) {
+data class AltaAbierta(val direccion: Direccion, val puertoCifrado: Int, val llaveVista: String, val estado: EstadoServicioDto, val posDesactualizado: Boolean = false) {
     /** Lo que compara el dueño con Configuración › Cajas de la caja principal: la huella larga de [llaveVista]. */
     val huella: String get() = HuellaLarga.de(llaveVista).orEmpty()
 
@@ -306,7 +320,11 @@ class Conexion(
             cliente.estado(a.destino, a.llave, a.caja.id)
         } catch (e: ErrorDelPos) {
             if (gen != generacion) return
-            if (e.sinAlta) sinLlave(a, gen) else _estado.update { it.copy(aviso = e.message) }
+            when {
+                e.sinAlta -> sinLlave(a, gen)
+                e.actualizaApp -> _estado.update { it.copy(aviso = e.message, actualizaApp = true) }
+                else -> _estado.update { it.copy(aviso = e.message) }
+            }
             return
         } catch (e: IOException) {
             if (gen == generacion) sinContestar(a, gen, e)
@@ -316,8 +334,23 @@ class Conexion(
         fallos = 0
         contesto()
         val tardo = cronometro() - desde
-        _estado.update { it.copy(red = if (tardo >= MS_LENTA) Red.LENTA else Red.BUENA, ultimaVez = reloj(), aviso = null, causa = null) }
+        val formatoIncompatible = estadoServicio.formatoCopia?.let { it > Copia.FORMATO_MAXIMO } == true
+        _estado.update {
+            it.copy(
+                red = if (tardo >= MS_LENTA) Red.LENTA else Red.BUENA,
+                ultimaVez = reloj(),
+                aviso = if (formatoIncompatible) AVISO_ACTUALIZA_APP else null,
+                causa = null,
+                posDesactualizado = cliente.posDesactualizado.value,
+                actualizaApp = formatoIncompatible,
+                versionPos = estadoServicio.version.ifBlank { it.versionPos },
+            )
+        }
         val c = _copia.value
+        if (formatoIncompatible) {
+            if (c != null) pedirCambios(a, c, gen, aplicar = false)
+            return
+        }
         when {
             c == null -> bajarCompleta(a)
             c.desactualizada(estadoServicio.versionDatos, estadoServicio.versionExistencias, estadoServicio.base, estadoServicio.formatoCopia) -> pedirCambios(a, c, gen, aplicar = true)
@@ -342,7 +375,11 @@ class Conexion(
             cliente.cambios(a.destino, a.llave, c)
         } catch (e: ErrorDelPos) {
             if (gen != generacion) return
-            if (e.sinAlta) sinLlave(a, gen) else if (aplicar) _estado.update { it.copy(aviso = e.message) }
+            when {
+                e.sinAlta -> sinLlave(a, gen)
+                e.actualizaApp -> _estado.update { it.copy(aviso = e.message, actualizaApp = true) }
+                aplicar -> _estado.update { it.copy(aviso = e.message) }
+            }
             return
         } catch (e: IOException) {
             if (gen == generacion) {
@@ -377,6 +414,10 @@ class Conexion(
         _estado.update { it.copy(bajando = true) }
         try {
             val paquete = cliente.paquete(a.destino, a.llave, a.caja.id)
+            if (paquete.formato != null && paquete.formato > Copia.FORMATO_MAXIMO) {
+                if (gen == generacion) _estado.update { it.copy(aviso = AVISO_ACTUALIZA_APP, actualizaApp = true) }
+                return
+            }
             val nueva = Copia.dePaquete(paquete, reloj())
             // Mientras bajaba se olvidó el alta (o se dio otra): no es de nadie.
             if (gen != generacion) return
@@ -386,7 +427,11 @@ class Conexion(
             _estado.update { it.copy(aviso = null, causa = null, red = if (it.red == Red.LENTA) Red.LENTA else Red.BUENA, ultimaVez = reloj()) }
         } catch (e: ErrorDelPos) {
             if (gen != generacion) return
-            if (e.sinAlta) sinLlave(a, gen) else _estado.update { it.copy(aviso = e.message) }
+            when {
+                e.sinAlta -> sinLlave(a, gen)
+                e.actualizaApp -> _estado.update { it.copy(aviso = e.message, actualizaApp = true) }
+                else -> _estado.update { it.copy(aviso = e.message) }
+            }
         } catch (e: IOException) {
             if (gen != generacion) return
             sinComprobar = true
@@ -877,6 +922,7 @@ class Conexion(
     private suspend fun <T> intentar(que: String, a: Alta, gen: Long, llamada: suspend (Alta) -> T, otraVez: Boolean): T = try {
         llamada(a)
     } catch (e: ErrorDelPos) {
+        if (e.actualizaApp && gen == generacion) _estado.update { it.copy(aviso = e.message, actualizaApp = true) }
         if (!e.sinAlta) throw NoSeMando(e.message ?: "La caja principal no lo aceptó.", e.codigo, http = e.http, cuerpo = e.cuerpo)
         val laDeAhora = if (!sinLlave(a, gen) && otraVez && gen == generacion) alta else null
         if (laDeAhora != null) intentar(que, laDeAhora, gen, llamada, otraVez = false)
@@ -920,7 +966,7 @@ class Conexion(
             throw e
         }
         if (contesto.estado.servicio != SERVICIO) throw IOException("Ahí no contesta el POS.")
-        return AltaAbierta(direccion, puertoCifrado, contesto.llaveVista, contesto.estado)
+        return AltaAbierta(direccion, puertoCifrado, contesto.llaveVista, contesto.estado, contesto.posDesactualizado)
     }
 
     /**
@@ -959,7 +1005,17 @@ class Conexion(
             fallos = 0
             sinComprobar = false
             _copia.value = null
-            _estado.update { EstadoConexion(alta = nueva, red = red, ultimaVez = nueva.altaEn, leida = true, enlaces = enlaces()) }
+            _estado.update {
+                EstadoConexion(
+                    alta = nueva,
+                    red = red,
+                    ultimaVez = nueva.altaEn,
+                    leida = true,
+                    enlaces = enlaces(),
+                    posDesactualizado = abierta.posDesactualizado,
+                    versionPos = abierta.estado.version.ifBlank { null },
+                )
+            }
             iniciarDescarga(nueva)
         }
         return nueva
@@ -1029,6 +1085,8 @@ class Conexion(
         /** Al dar de alta, si la caja principal no contesta cifrado pero sí por HTTP (`AltaCifrada.SinCifrar` de la caja). */
         const val PRINCIPAL_SIN_CIFRAR = "La caja principal no contesta por la red cifrada. Actualízala primero: el alta de un celular ya solo va cifrada."
         const val SIN_ACCESO = "Este celular ya no tiene acceso: la caja le quitó la llave. Para volver a usarlo, se da de alta otra vez."
+        const val AVISO_ACTUALIZA_POS = "Actualiza el POS de la tienda: la caja principal tiene una versión anterior."
+        const val AVISO_ACTUALIZA_APP = ClienteCaja.ACTUALIZA_APP
 
         @Volatile private var proceso: Conexion? = null
 

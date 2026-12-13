@@ -157,6 +157,10 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
     // Las otras sucursales enlazadas: «¿Estás en Sucursal 2? Cambiar» cuando no contesta la caja principal.
     val otrasFlujo = remember(contextoApp) { Conexion.del(contextoApp).estado.map { it.otras }.distinctUntilChanged() }
     val otrasSucursales by otrasFlujo.collectAsStateWithLifecycle(initialValue = emptyList())
+    val versionAvisoFlujo = remember(contextoApp) {
+        Conexion.del(contextoApp).estado.map { it.avisoVersion to it.actualizaApp }.distinctUntilChanged()
+    }
+    val (avisoVersion, actualizaApp) = versionAvisoFlujo.collectAsStateWithLifecycle(initialValue = null to false).value
     val cambio by vm.cambioDeSucursal.estado.collectAsStateWithLifecycle()
     val dePrueba by FuenteDeProductos.dePrueba.collectAsStateWithLifecycle()
     val razonMandar = razonParaMandar(ticket, catalogo, conAlta, dePrueba)
@@ -431,6 +435,23 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
         ) {
             Column(Modifier.fillMaxSize()) {
                 Asidero(alAbrir = if (modo == ModoApp.VENTA) accionesPanel.verTicket else null)
+                if (avisoVersion != null) {
+                    Surface(
+                        onClick = { alAbrirAhora(if (actualizaApp) Destino.ACTUALIZAR else Destino.CONEXION) },
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("aviso-version"),
+                    ) {
+                        Text(
+                            avisoVersion,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
                 ContenidoPanel(
                     modo = modo,
                     noEsta = noEsta,
