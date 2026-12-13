@@ -1570,4 +1570,112 @@ class UnSoloCobroTest {
         assertEquals(Hoja.Cobrado, p.hoja.value)
         assertTrue("No la cobró el celular", anotadas.isEmpty())
     }
+
+    @Test
+    fun `A5-06 en piloto solo efectivo no deja elegir tarjeta ni transferencia y cobra en efectivo`() = runTest(hilo) {
+        leer(cuaderno)
+        val s = Servicio()
+        val c = Cobrador(s, this, { null }, {}, ids(), alCobrarse = p::cobrado, soloEfectivoDeLaTienda = { true })
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo)
+        advanceUntilIdle()
+        assertTrue(c.estado.value.soloEfectivo)
+        c.elegirForma(FormaDePago.TARJETA)
+        assertEquals(FormaDePago.EFECTIVO, c.estado.value.forma)
+        c.elegirForma(FormaDePago.TRANSFERENCIA)
+        assertEquals(FormaDePago.EFECTIVO, c.estado.value.forma)
+        c.cobrar()
+        advanceUntilIdle()
+        assertEquals(FormaDePago.EFECTIVO.numero, s.cobros.single().cobros.single().forma)
+    }
+
+    @Test
+    fun `R1 si cerrar falla al guardar en disco tras cobrar, no pierde la salida ni reutiliza el Id en el renglon que quedo`() = runTest(hilo) {
+        leer(cuaderno)
+        var puedeEscribir = true
+        val ids = IdsDeTicket(
+            leer = { disco },
+            guardar = { t ->
+                if (!puedeEscribir) false
+                else {
+                    disco = t
+                    true
+                }
+            },
+            caja = { "c1" },
+            reloj = { ahora },
+        )
+        val s = Servicio().apply {
+            soltar = CompletableDeferred()
+            preguntar = ::comoLaRuta
+        }
+        val c = cobrador(s, ids)
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo)
+        advanceUntilIdle()
+        c.cobrar()
+        advanceUntilIdle()
+        val idCobrado = s.cobros.single().id
+
+        // Mientras se cobra se escanea otro producto (lápiz), y falla commit() al intentar cerrar el Id cobrado.
+        p.cerrarHoja()
+        leer(lapiz)
+        puedeEscribir = false
+        s.soltar!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue("Se cobró el cuaderno y el lápiz sigue", listOf(lapiz.clave) == venta.value.renglones.map { it.codigo })
+        assertTrue("Cobrado avisa que no quedó guardado", c.estado.value.ticketSinGuardar)
+        assertTrue("El Id cobrado sigue marcado en quitados", ids.yaQuitado(idCobrado))
+
+        // En disco no se perdió la salida pendiente y el lápiz que quedó toma un Id nuevo sin borrarse al reabrir Cobrar.
+        val guardadoEnDisco = JsonDelPos.decodeFromString(IdsGuardados.serializer(), disco!!)
+        assertEquals(1, guardadoEnDisco.sinRespuesta.size)
+        val idDelLapiz = ids.delTicket(Contenido.de(venta.value))
+        org.junit.Assert.assertNotEquals("El lápiz no hereda el Id ya cobrado", idCobrado, idDelLapiz)
+
+        // Al recuperarse el disco y abrir Cobrar de nuevo, cierra la duda pendiente sin borrar el lápiz.
+        puedeEscribir = true
+        p.abrir(Hoja.Cobrar)
+        c.abrir(venta.value, catalogo)
+        advanceUntilIdle()
+        assertEquals(listOf(lapiz.clave), venta.value.renglones.map { it.codigo })
+        assertFalse("Ya pudo cerrar el Id pendiente", ids.yaQuitado(idCobrado))
+        assertTrue(JsonDelPos.decodeFromString(IdsGuardados.serializer(), disco!!).sinRespuesta.isEmpty())
+    }
+
+    @Test
+    fun `R2 al arrancar en frio ligarAlAbrir corre antes de exponer la lista aunque entre otro escaneo enseguida`() = runTest(hilo) {
+        val carpeta = java.nio.file.Files.createTempDirectory("listas-r2").toFile()
+        var previa: ListasCompartidas? = null
+        var reabiertas: ListasCompartidas? = null
+        try {
+            previa = ListasCompartidas.enCarpeta(carpeta) { _, _ -> }
+            previa.esperarCarga()
+            previa.venta.value = ListaLecturas().agregarDelCatalogo(cuaderno.clave, 1L)
+            assertTrue(previa.guardarYa(Modo.VENTA))
+
+            val ids = IdsDeTicket(leer = { disco }, guardar = { disco = it; true }, caja = { "c1" }, reloj = { ahora })
+            val idEnDuda = ids.delTicket(Contenido.de(previa.venta.value))
+            ids.salio(idEnDuda, cobro = true, Contenido.de(previa.venta.value), 4600)
+            // En disco quedó la lista de venta con el cuaderno, pero sin ticket activo guardado.
+            ids.sinTicketEnDisco(idEnDuda)
+            assertNull(ids.ticket())
+
+            reabiertas = ListasCompartidas.enCarpeta(carpeta) { _, _ -> }
+            // Simula otro escaneo entrando apenas inicia el arranque en frío.
+            reabiertas.venta.update { it.agregarDelCatalogo(lapiz.clave, 2L) }
+            reabiertas.alAbrirVenta { guardada -> ids.ligarAlAbrir(Contenido.de(guardada)) }
+            reabiertas.esperarCarga()
+
+            assertEquals("Quedó ligado al Id de la salida en duda aunque entró el lápiz", idEnDuda, ids.ticket())
+            assertEquals(2, reabiertas.venta.value.renglones.size)
+        } finally {
+            withContext(NonCancellable) {
+                reabiertas?.guardarYa(Modo.VENTA)
+                previa?.guardarYa(Modo.VENTA)
+            }
+            carpeta.deleteRecursively()
+        }
+    }
 }

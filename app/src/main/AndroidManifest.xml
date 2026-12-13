@@ -14,8 +14,8 @@
     <!-- Actualizar la app desde la propia app (actualizar/Instalador.kt): entregarle a Android el APK que se bajó de GitHub.
          Android pide además que el dueño le permita a esta app «Instalar apps desconocidas» y confirma cada instalación. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- ML Kit agrega el estado de la red para enviar a Google sus estadísticas de uso; sin él no las manda. -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
+    <!-- Reconexión rápida ante cambios de red (auditoría 2, A5-10): solo ConnectivityManager; el envío de estadísticas sigue apagado abajo. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Sin cámara la app se instala igual (el banco de pruebas no la necesita). -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />

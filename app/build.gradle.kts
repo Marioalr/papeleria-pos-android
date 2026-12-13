@@ -127,13 +127,13 @@ abstract class VerificarPermisos : DefaultTask() {
         // El de AndroidX es de firma: solo protege los receptores de la propia app, no da acceso a nada.
         val sobran = permisos.filterNot {
             it == "android.permission.CAMERA" || it == "android.permission.VIBRATE" || it == "android.permission.INTERNET" ||
+                it == "android.permission.ACCESS_NETWORK_STATE" ||
                 it == "android.permission.USE_BIOMETRIC" || it == "android.permission.REQUEST_INSTALL_PACKAGES" ||
                 it.endsWith(".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
         }
         check(sobran.isEmpty()) {
-            "El manifiesto pide permisos de más (la app solo usa cámara, vibración, Internet, la huella e instalar su actualización): $sobran"
+            "El manifiesto pide permisos de más (la app solo usa cámara, vibración, Internet, estado de red, la huella e instalar su actualización): $sobran"
         }
-        check("ACCESS_NETWORK_STATE" !in texto) { "El manifiesto pide el estado de la red: la app no lo usa" }
         check("datatransport" !in texto) { "El manifiesto trae el envío de estadísticas de ML Kit (datatransport)" }
         marca.get().asFile.writeText("ok\n")
     }

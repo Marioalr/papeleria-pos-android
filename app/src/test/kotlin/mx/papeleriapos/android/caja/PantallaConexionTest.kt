@@ -264,4 +264,25 @@ class PantallaConexionTest {
         compose.onNodeWithTag("enlazar-otra").assertDoesNotExist()
         compose.onNodeWithTag("buscar-caja").assertExists()
     }
+
+    @Test
+    fun `A5-O05 serie vacia no muestra serie vacia y dos enlaces con el mismo nombre se distinguen`() {
+        val sinSerie1 = Enlace("c1", "Matriz", "Celular A", "", Direccion("192.168.1.10", 5080))
+        val sinSerie2 = Enlace("c2", "Matriz", "Celular B", "", Direccion("192.168.1.20", 5080))
+        val altaSinSerie = Alta(sinSerie1.direccion, CajaDto("c1", "Celular A", "", "s1", "Matriz"), "Pixel 8", "dueno", "llave", null, 1L)
+        compose.setContent {
+            TemaEscaner {
+                ContenidoConexion(
+                    estado = EstadoConexion(alta = altaSinSerie, leida = true, enlaces = listOf(sinSerie1, sinSerie2)),
+                    paso = PasoAlta.Datos(abierta(), "dueno", "1234", listOf(SucursalAltaDto("s1", "Matriz", listOf(CajaAltaDto("c0", "Caja 1", "")))), "s1", "Celular", "CEL"),
+                    hayBloqueo = true,
+                    alAbrirSeguridad = {},
+                    acciones = AccionesAlta(),
+                )
+            }
+        }
+        compose.onNodeWithText("(serie )", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Matriz · Celular A").assertExists()
+        compose.onNodeWithText("Matriz · Celular B").assertExists()
+    }
 }

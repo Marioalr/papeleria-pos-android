@@ -298,4 +298,16 @@ class HojaCobrarTest {
         impresion = ImpresionDto("no-pedida", mensaje = "No se pidió imprimir el ticket.")
         compose.onNodeWithTag("imprimir-ticket").assertTextEquals("Imprimir el ticket")
     }
+
+    @Test
+    fun `en el piloto solo efectivo se ocultan tarjeta y transferencia antes de tocar cobrar`() {
+        abrir(listo.copy(soloEfectivo = true))
+        compose.onNodeWithTag("cobro-solo-efectivo").assertIsDisplayed()
+        compose.onNodeWithTag("forma-TARJETA").assertDoesNotExist()
+        compose.onNodeWithTag("forma-TRANSFERENCIA").assertDoesNotExist()
+        compose.onNodeWithTag("forma-EFECTIVO").assertDoesNotExist()
+        pasarElRebote()
+        compose.onNodeWithTag("cobrar-ahora").assertIsEnabled().performClick()
+        assertEquals(1, cobros)
+    }
 }

@@ -261,9 +261,9 @@ class IdsDeTicket(
     @Synchronized
     fun delTicket(contenido: Contenido): String {
         soltarViejas()
-        actuales().ticketDeAqui()?.let { return it }
+        actuales().ticketDeAqui()?.takeIf { it !in quitados }?.let { return it }
         val renglones = contenido.piezas.map(Pieza::comoRenglon)
-        val id = actuales().sinRespuesta.lastOrNull { s -> deAqui(s) && s.contenido.piezas.any { p -> renglones.any(p::esIgualA) } }?.id ?: nuevoId()
+        val id = actuales().sinRespuesta.lastOrNull { s -> deAqui(s) && s.id !in quitados && s.contenido.piezas.any { p -> renglones.any(p::esIgualA) } }?.id ?: nuevoId()
         cambiar { it.copy(ticket = id, cajaDelTicket = caja()) }
         return id
     }
@@ -327,20 +327,26 @@ class IdsDeTicket(
 
     /**
      * Ese Id ya no es del celular: es una venta, o lo guardó una caja en su espera. Lo que salió con él en esta sucursal deja
-     * de estar en duda (se devuelve, para saber qué se cobró) y, si era el del ticket, el siguiente es otro. Va después de
-     * que el ticket sin lo cobrado quedó en el disco: si la app se cierra en medio, al abrir «Cobrar» se pregunta otra vez.
+     * de estar en duda y, si era el del ticket, el siguiente es otro. Va después de que el ticket sin lo cobrado quedó en el
+     * disco: si `commit()` falla al guardar esto, no se pierde la salida pendiente del disco ni de memoria y el Id queda en
+     * [quitados] para no reutilizarse ni volver a quitar renglones en este proceso (revisión de #44, R1).
      */
     @Synchronized
-    fun cerrar(id: String): List<Salida> {
-        val suyas = salidasDe(id)
-        quitados -= id
-        cambiar { g ->
+    fun cerrar(id: String): Boolean {
+        val antes = actuales()
+        val quedo = cambiar { g ->
             g.copy(
                 ticket = g.ticket.takeUnless { it == id }, cajaDelTicket = g.cajaDelTicket.takeUnless { g.ticket == id },
                 sinRespuesta = g.sinRespuesta.filterNot { it.id == id && deAqui(it) },
             )
         }
-        return suyas
+        if (quedo) {
+            quitados -= id
+            return true
+        }
+        quitados += id
+        guardados = if (antes.ticket == id) antes.copy(ticket = null, cajaDelTicket = null) else antes
+        return false
     }
 
     /**
@@ -374,7 +380,11 @@ class IdsDeTicket(
     @Synchronized
     fun sinTicketEnDisco(id: String) {
         quitados += id
-        cambiar { g -> if (g.ticket == id) g.copy(ticket = null, cajaDelTicket = null) else g }
+        val antes = actuales()
+        val quedo = cambiar { g -> if (g.ticket == id) g.copy(ticket = null, cajaDelTicket = null) else g }
+        if (!quedo) {
+            guardados = if (antes.ticket == id) antes.copy(ticket = null, cajaDelTicket = null) else antes
+        }
     }
 
     /** Ya salió del ticket en este proceso lo de [id], y solo falta guardarlo ([sinTicketEnDisco]). */
@@ -584,9 +594,9 @@ class Mandador(
                         alMandar("$textoBase · revisa con la caja: puede tenerlo como estaba antes", antes.fold(contenido) { a, s -> a.comun(s.contenido) })
                     }
                     // Primero el ticket sin lo mandado en el disco, y después se cierra el Id (sin cortarse a la mitad). Si no
-                    // quedó en el disco, el Id sigue en duda ahí; en este proceso ya salió (el ticket que sigue lleva otro).
+                    // quedó en el disco (o cerrar no pudo guardar), el Id sigue en duda ahí; en este proceso ya salió (el ticket que sigue lleva otro).
                     withContext(NonCancellable) {
-                        if (ticketEnDisco()) ids.cerrar(id) else ids.sinTicketEnDisco(id)
+                        if (!ticketEnDisco() || !ids.cerrar(id)) ids.sinTicketEnDisco(id)
                     }
                 } else {
                     _estado.update {

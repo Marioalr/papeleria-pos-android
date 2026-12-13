@@ -77,6 +77,7 @@ import mx.papeleriapos.android.lista.Renglon
 import mx.papeleriapos.android.tema.ColorModo
 import mx.papeleriapos.android.tema.LocalColoresEstado
 import mx.papeleriapos.android.tema.LocalColoresModo
+import mx.papeleriapos.android.ui.Fechas
 
 /*
  * El panel, bajo la franja (0.5): el asidero, la tarjeta de lo último con sus gestos ([TarjetaActual]), los demás renglones
@@ -125,6 +126,8 @@ fun ContenidoPanel(
     tapado: Boolean = false,
     /** Las impresiones del ticket: en la venta, su renglón va arriba de los productos de antes. */
     impresiones: ImpresionesDelTicket = ImpresionesDelTicket.NINGUNA,
+    /** Hora de la copia del catálogo activa, para «Precios de las HH:MM» (auditoría 2, A5-09). */
+    copiaDeLas: Long? = null,
 ) {
     val color = LocalColoresModo.current.de(modo)
     val venta = modo == ModoApp.VENTA
@@ -146,6 +149,8 @@ fun ContenidoPanel(
                 "Escanea lo que lleva el cliente",
                 "Sale su precio y entra al ticket. Si solo preguntaba, desliza la tarjeta a la izquierda. Buscar y " +
                     "enseñar: en el botón de ${ladoDelBoton(zurdo)}.",
+                pie = copiaDeLas?.let { "Precios de las ${Fechas.hora(it)}" },
+                etiquetaPie = "precio-hora-copia",
             )
             else -> Vacio(
                 "Escanea para contar",
@@ -274,10 +279,18 @@ private fun RenglonCorto(r: Renglon, p: Producto?, cargando: Boolean, venta: Boo
 
 /** El panel vacío nombra lo que se hace y dónde está lo demás (docs/propuesta-interfaz.md, «Cómo se aprende»). */
 @Composable
-private fun Vacio(titulo: String, texto: String) {
+private fun Vacio(titulo: String, texto: String, pie: String? = null, etiquetaPie: String? = null) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).testTag("panel-vacio")) {
         Text(titulo, style = MaterialTheme.typography.titleMedium)
         Text(texto, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (pie != null) {
+            Text(
+                pie,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp).then(if (etiquetaPie != null) Modifier.testTag(etiquetaPie) else Modifier),
+            )
+        }
     }
 }
 

@@ -41,6 +41,10 @@ object FuenteDeProductos {
     /** Si Precio, Buscar y el ticket usan los productos de prueba en lugar de la copia. */
     val dePrueba: StateFlow<Boolean> = _dePrueba.asStateFlow()
 
+    private val _copiaDeLas = MutableStateFlow<Long?>(null)
+    /** Hora (`guardadaEn`) de la copia activa, o null sin copia o con productos de prueba (auditoría 2, A5-09). */
+    val copiaDeLas: StateFlow<Long?> = _copiaDeLas.asStateFlow()
+
     private val _dia = MutableStateFlow(hoy())
 
     /**
@@ -74,6 +78,7 @@ object FuenteDeProductos {
             var dePruebaArmado: CatalogoDeProductos? = null
             combine(conexion.copia, conexion.estado.map { it.leida }, _dePrueba, _dia) { copia, leida, dePrueba, dia -> Armar(copia, leida, dePrueba, dia) }
                 .collect { (copia, leida, dePrueba, dia) ->
+                    _copiaDeLas.value = if (dePrueba || !leida) null else copia?.guardadaEn
                     _catalogo.value = when {
                         dePrueba -> dePruebaArmado ?: dePrueba(app).also { dePruebaArmado = it }
                         !leida -> null
@@ -113,7 +118,15 @@ object FuenteDeProductos {
  */
 internal class CatalogoDelDia private constructor(val copia: Copia, val dia: Fecha, val catalogo: CatalogoDeProductos) {
     companion object {
-        fun de(previo: CatalogoDelDia?, copia: Copia, dia: Fecha, armar: (Copia, Fecha) -> CatalogoDeProductos = ProductosDeLaCopia::armar): CatalogoDelDia =
-            if (previo != null && previo.copia === copia && previo.dia == dia) previo else CatalogoDelDia(copia, dia, armar(copia, dia))
+        fun de(previo: CatalogoDelDia?, copia: Copia, dia: Fecha, armar: (Copia, Fecha) -> CatalogoDeProductos = ProductosDeLaCopia::armar): CatalogoDelDia {
+            if (previo != null && previo.dia == dia) {
+                if (previo.copia === copia) return previo
+                // En hora pico solo cambian existencias (auditoría 2, A5-11): parchar sin rearmar índice ni códigos.
+                if (previo.copia.soloCambianExistenciasEn(copia)) {
+                    return CatalogoDelDia(copia, dia, previo.catalogo.conExistencias(copia.existenciasPorVariante()))
+                }
+            }
+            return CatalogoDelDia(copia, dia, armar(copia, dia))
+        }
     }
 }

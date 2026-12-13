@@ -96,10 +96,16 @@ class ClienteCaja(
             .callTimeout(msLeer + MS_CONEXION + saludo, TimeUnit.MILLISECONDS).build()
     }
 
-    /** `GET /api/estado`: sin llave, para saber si es el POS; con la llave y [cajaId], el latido. */
-    suspend fun estado(direccion: Direccion, llave: String? = null, cajaId: String? = null): EstadoServicioDto {
+    /** Cierra las conexiones inactivas del pool (al cambiar de red Wi-Fi, auditoría 2, A5-10). */
+    fun cerrarConexiones() {
+        base.connectionPool.evictAll()
+        synchronized(candado) { fijado?.second?.connectionPool?.evictAll() }
+    }
+
+    /** `GET /api/estado`: sin llave dice si es el POS; con la llave y [cajaId], el latido. */
+    suspend fun estado(direccion: Direccion, llave: String? = null, cajaId: String? = null, msEspera: Long = msRespuesta): EstadoServicioDto {
         val ruta = if (cajaId != null) "api/estado?caja=$cajaId" else "api/estado"
-        return pedir(direccion, ruta, llave, msRespuesta)
+        return pedir(direccion, ruta, llave, msEspera)
     }
 
     // ---- El alta, solo por TLS (decisión 1 del POS, «El alta de una caja o un celular nuevo») ----

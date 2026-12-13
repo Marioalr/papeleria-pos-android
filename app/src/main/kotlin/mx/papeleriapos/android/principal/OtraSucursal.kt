@@ -25,6 +25,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import mx.papeleriapos.android.caja.Conexion
 import mx.papeleriapos.android.caja.Enlace
 import mx.papeleriapos.android.caja.NoSeMando
+import mx.papeleriapos.android.caja.etiquetaEnlace
 import mx.papeleriapos.android.catalogo.CatalogoDeProductos
 
 /** «¿Estás en Sucursal 2? Cambiar»: [buscando] es el id de la caja del enlace que se está buscando; [error], si no se encontró. */
@@ -82,6 +83,8 @@ fun BotonesOtraSucursal(otras: List<Enlace>, estado: EstadoOtraSucursal, alCambi
     if (otras.isEmpty()) return
     for (e in otras) {
         val buscando = estado.buscando?.equals(e.cajaId, ignoreCase = true) == true
+        val sinNombreUnico = e.sucursal.isBlank() && otras.count { it.sucursal.isBlank() } <= 1
+        val nombre = if (sinNombreUnico) null else etiquetaEnlace(e, otras)
         OutlinedButton(
             onClick = { alCambiar(e.cajaId) },
             enabled = estado.buscando == null,
@@ -90,9 +93,9 @@ fun BotonesOtraSucursal(otras: List<Enlace>, estado: EstadoOtraSucursal, alCambi
             if (buscando) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(8.dp))
-                Text("Buscando ${e.sucursal.ifBlank { "la otra sucursal" }}…", maxLines = 1)
+                Text("Buscando ${nombre ?: "la otra sucursal"}…", maxLines = 1)
             } else {
-                Text("¿Estás en ${e.sucursal.ifBlank { "otra sucursal" }}? Cambiar", maxLines = 1)
+                Text("¿Estás en ${nombre ?: "otra sucursal"}? Cambiar", maxLines = 1)
             }
         }
     }

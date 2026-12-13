@@ -1,6 +1,10 @@
 package mx.papeleriapos.android.caja
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -11,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,10 +26,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import mx.papeleriapos.android.copia.AlmacenCopia
 import mx.papeleriapos.android.copia.Copia
 import java.io.File
 import java.io.IOException
+import java.net.SocketTimeoutException
 
 /** Cómo está la red con la caja principal, por lo que tarda el latido: como la franja de la caja de Windows. */
 enum class Red { SIN_PROBAR, BUENA, LENTA, CAIDA }
@@ -76,6 +83,8 @@ data class EstadoConexion(
     val actualizaApp: Boolean = false,
     /** La versión que dijo la caja principal en el último alta o latido. */
     val versionPos: String? = null,
+    /** En el piloto con eleventa, la tienda solo cobra en efectivo (auditoría 2, A5-06). */
+    val soloEfectivo: Boolean = false,
 ) {
     /** Las sucursales enlazadas que no son la activa: a las que se puede cambiar. */
     val otras: List<Enlace> get() = enlaces.filter { e -> !e.cajaId.equals(alta?.caja?.id, ignoreCase = true) }
@@ -158,6 +167,62 @@ interface CanalDeFotos {
 }
 
 /**
+ * Observa cambios de red del celular mientras la app está al frente para reconectar enseguida (auditoría 2, A5-10).
+ * Las pruebas pasan su propia implementación para simular cambios de red sin Android.
+ */
+fun interface VigilanteDeRed {
+    /** Empieza a avisar con [alCambiar] y devuelve cómo dejar de observar. */
+    fun observar(alCambiar: () -> Unit): () -> Unit
+
+    companion object {
+        val NINGUNO = VigilanteDeRed { {} }
+
+        fun de(contexto: Context): VigilanteDeRed = VigilanteDeRed { alCambiar ->
+            val cm = try {
+                contexto.getSystemService(ConnectivityManager::class.java)
+            } catch (_: Throwable) {
+                null
+            } ?: return@VigilanteDeRed {}
+            val redInicial = try {
+                cm.activeNetwork
+            } catch (_: RuntimeException) {
+                null
+            }
+            var primerAvisoIgnorado = false
+            val peticion = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            val aviso = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (!primerAvisoIgnorado && redInicial != null && network == redInicial) {
+                        primerAvisoIgnorado = true
+                        return
+                    }
+                    primerAvisoIgnorado = true
+                    alCambiar()
+                }
+
+                override fun onLost(network: Network) {
+                    primerAvisoIgnorado = true
+                    alCambiar()
+                }
+            }
+            try {
+                cm.registerNetworkCallback(peticion, aviso)
+            } catch (_: RuntimeException) {
+                return@VigilanteDeRed {}
+            }
+            {
+                try {
+                    cm.unregisterNetworkCallback(aviso)
+                } catch (_: RuntimeException) {
+                }
+            }
+        }
+    }
+}
+
+/**
  * No se pudo: el mensaje es para enseñarlo tal cual; [codigo], el del servicio si contestó; [sinRed], si no contestó;
  * [http], el estado con que contestó (404: ese servicio todavía no tiene esa ruta).
  */
@@ -191,6 +256,8 @@ class Conexion(
     private val msEntreLatidos: Long = MS_ENTRE_LATIDOS,
     /** Las interfaces de red del celular, para decir la causa cuando no contesta ([Diagnostico]); las pruebas pasan la suya. */
     private val leerRed: () -> EstadoDeRed? = EstadoDeRed::actual,
+    /** Observador de cambios de red para reconectar rápido al cambiar de Wi-Fi (auditoría 2, A5-10). */
+    private val vigilanteDeRed: VigilanteDeRed = VigilanteDeRed.NINGUNO,
 ) : CanalDeMandar, CanalDeCobrar, CanalDeFotos, CanalDeContar, CanalDeImpresiones {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val hilo: CoroutineDispatcher = hilo ?: Dispatchers.IO.limitedParallelism(1)
@@ -206,7 +273,11 @@ class Conexion(
     private var leida = false
     private var alta: Alta? = null
     private var latido: Job? = null
-    private var alFrente = false
+    private var despertar: Channel<Unit>? = null
+    private val candadoFrente = Any()
+    private val frentes = LinkedHashSet<String>()
+    private val alFrente: Boolean get() = synchronized(candadoFrente) { frentes.isNotEmpty() }
+    private var dejarDeVigilarRed: (() -> Unit)? = null
 
     /**
      * Lo último que se escribió en el registro de una caída (sus causas): una caída que sigue igual
@@ -266,24 +337,71 @@ class Conexion(
 
     // ---- El latido ----
 
-    /** La app pasó al frente: late ahora y cada [msEntreLatidos] hasta [alFondo]. */
-    fun alFrente() {
-        alFrente = true
-        if (latido?.isActive == true) return
-        latido = alcance.launch {
-            leerSiFalta()
-            while (isActive && alFrente) {
-                latir()
-                delay(msEntreLatidos)
+    /**
+     * [quien] pasó al frente: late ahora y cada [msEntreLatidos] hasta que todos salgan con [alFondo].
+     * Si otro dueño entra cuando ya estaba al frente (ej. el verificador de precios), despierta un latido ahora
+     * para poner la copia al día (auditoría 2, A5-09).
+     */
+    fun alFrente(quien: String = "app") {
+        synchronized(candadoFrente) {
+            val nuevo = frentes.add(quien)
+            if (dejarDeVigilarRed == null) {
+                dejarDeVigilarRed = vigilanteDeRed.observar(::alCambiarRed)
+            }
+            if (latido?.isActive == true) {
+                if (nuevo) despertarLatido()
+                return
+            }
+            arrancarLatido()
+        }
+    }
+
+    /** [quien] pasó a segundo plano: si nadie queda al frente, ni latidos ni cambios hasta que vuelva. */
+    fun alFondo(quien: String = "app") {
+        synchronized(candadoFrente) {
+            frentes.remove(quien)
+            if (frentes.isEmpty()) {
+                latido?.cancel()
+                latido = null
+                dejarDeVigilarRed?.invoke()
+                dejarDeVigilarRed = null
             }
         }
     }
 
-    /** La app pasó a segundo plano: ni latidos ni cambios hasta que vuelva (la copia que esté bajando, termina). */
-    fun alFondo() {
-        alFrente = false
-        latido?.cancel()
-        latido = null
+    private fun arrancarLatido() {
+        val canal = Channel<Unit>(Channel.CONFLATED)
+        despertar = canal
+        latido = alcance.launch {
+            leerSiFalta()
+            while (isActive && alFrente) {
+                latir()
+                withTimeoutOrNull(msEntreLatidos) { canal.receive() }
+            }
+        }
+    }
+
+    private fun despertarLatido(reiniciar: Boolean = false) {
+        if (reiniciar) {
+            latido?.cancel()
+            arrancarLatido()
+        } else {
+            despertar?.trySend(Unit)
+        }
+    }
+
+    /** Cambió la red del celular: tira conexiones viejas, marca por comprobar y despierta el latido enseguida (A5-10). */
+    private fun alCambiarRed() {
+        cliente.cerrarConexiones()
+        alcance.launch {
+            if (alta != null) sinComprobar = true
+            fallos = 0
+            if (alFrente) {
+                synchronized(candadoFrente) {
+                    if (alFrente) despertarLatido(reiniciar = true)
+                }
+            }
+        }
     }
 
     /**
@@ -344,6 +462,7 @@ class Conexion(
                 posDesactualizado = cliente.posDesactualizado.value,
                 actualizaApp = formatoIncompatible,
                 versionPos = estadoServicio.version.ifBlank { it.versionPos },
+                soloEfectivo = estadoServicio.pilotoEleventa,
             )
         }
         val c = _copia.value
@@ -393,7 +512,20 @@ class Conexion(
             bajarCompleta(a)
             return
         }
-        publicar(c.aplicar(cambios, reloj()))
+        when (val res = c.aplicarClasificado(cambios, reloj())) {
+            is Copia.ResultadoCambios.SinCambios -> {
+                if (res.copia !== c) {
+                    _copia.value = res.copia
+                    _estado.update { it.copy(copia = res.copia.resumen()) }
+                }
+            }
+            is Copia.ResultadoCambios.SoloExistencias -> {
+                publicarExistencias(res.copia, res.cambiadas)
+            }
+            is Copia.ResultadoCambios.Catalogo -> {
+                publicar(res.copia)
+            }
+        }
     }
 
     /**
@@ -477,6 +609,12 @@ class Conexion(
 
     private fun publicar(c: Copia) {
         almacenCopia.guardar(c)
+        _copia.value = c
+        _estado.update { it.copy(copia = c.resumen()) }
+    }
+
+    private fun publicarExistencias(c: Copia, cambiadas: Map<String, Double>) {
+        almacenCopia.guardarExistencias(c, cambiadas)
         _copia.value = c
         _estado.update { it.copy(copia = c.resumen()) }
     }
@@ -762,10 +900,8 @@ class Conexion(
         _estado.value = EstadoConexion(alta = nueva, copia = c?.resumen(), leida = true, enlaces = enlaces(), sinCifrar = sinCifrar)
         registrar("Ahora con la sucursal ${nueva.caja.sucursal.ifBlank { nueva.caja.id }} (${nueva.direccion})", aviso = false)
         // El latido de la otra se tira; con esta empieza ahora, no en 30 s.
-        if (alFrente) {
-            latido?.cancel()
-            latido = null
-            alFrente()
+        synchronized(candadoFrente) {
+            if (frentes.isNotEmpty()) despertarLatido()
         }
     }
 
@@ -954,9 +1090,12 @@ class Conexion(
         val contesto = try {
             cliente.abrirAlta(direccion.ip, puertoCifrado)
         } catch (e: IOException) {
+            // Si ni siquiera conectó por TCP (tiempo agotado al conectar), el servicio HTTP tampoco contestará: no esperar doble.
+            val timeoutConexion = e is SocketTimeoutException && e.message?.contains("connect", ignoreCase = true) == true
+            if (timeoutConexion) throw e
             // ¿Un POS que todavía no habla cifrado? Por HTTP solo se le pregunta qué es, sin nada secreto.
             val deAntes = try {
-                cliente.estado(direccion).servicio == SERVICIO
+                cliente.estado(direccion, msEspera = 2_000L).servicio == SERVICIO
             } catch (x: CancellationException) {
                 throw x
             } catch (x: Exception) {
@@ -1014,6 +1153,7 @@ class Conexion(
                     enlaces = enlaces(),
                     posDesactualizado = abierta.posDesactualizado,
                     versionPos = abierta.estado.version.ifBlank { null },
+                    soloEfectivo = abierta.estado.pilotoEleventa,
                 )
             }
             iniciarDescarga(nueva)
@@ -1105,6 +1245,7 @@ class Conexion(
             almacenCopia = AlmacenCopia(File(app.filesDir, AlmacenCopia.CARPETA)),
             cliente = ClienteCaja(),
             equipo = equipoDeEsteCelular(),
+            vigilanteDeRed = VigilanteDeRed.de(app),
         )
 
         /** «Pixel 8 Pro» (el fabricante solo si el modelo no lo trae). */
@@ -1123,10 +1264,19 @@ class Conexion(
             return "CEL"
         }
 
-        /** «Celular de Luis», con el usuario que da de alta. */
+        /** «Celular de Luis», con el usuario que da de alta; si ya hay una caja igual, agrega un número para distinguirlas. */
         fun nombrePropuesto(usuario: String): String {
             val u = usuario.trim()
             return if (u.isEmpty()) "Celular" else "Celular de ${u.replaceFirstChar { it.uppercase() }}"
+        }
+
+        fun nombrePropuesto(usuario: String, cajas: List<CajaAltaDto>): String {
+            val base = nombrePropuesto(usuario)
+            val usadas = cajas.map { it.nombre.trim() }.toHashSet()
+            if (usadas.none { it.equals(base, ignoreCase = true) }) return base
+            var n = 2
+            while (usadas.any { it.equals("$base $n", ignoreCase = true) }) n++
+            return "$base $n"
         }
     }
 }

@@ -116,6 +116,27 @@ class CopiaTest {
         copia.aplicar(CambiosDto(paqueteCompleto = "otra base"), 0L)
     }
 
+    @Test
+    fun `A5-11 aplicarClasificado distingue sin cambios, solo existencias y cambios de catalogo`() {
+        val sinCambios = copia.aplicarClasificado(CambiosDto(version = copia.version, versionExistencias = copia.versionExistencias), 5_000L)
+        assertTrue(sinCambios is Copia.ResultadoCambios.SinCambios)
+
+        val lapizId = copia.productos.first { it.descripcion == "Lápiz HB No. 2" }.varianteId
+        val soloEx = copia.aplicarClasificado(
+            CambiosDto(
+                version = copia.version,
+                versionExistencias = copia.versionExistencias + 1,
+                existencias = listOf(mx.papeleriapos.android.caja.ExistenciaLocalDto(lapizId, 99.0)),
+            ),
+            6_000L,
+        )
+        assertTrue(soloEx is Copia.ResultadoCambios.SoloExistencias)
+        val resEx = soloEx as Copia.ResultadoCambios.SoloExistencias
+        assertEquals(99.0, resEx.cambiadas.getValue(lapizId.lowercase()), 0.0)
+        assertTrue(copia.soloCambianExistenciasEn(resEx.copia))
+        assertEquals(6_000L, resEx.copia.guardadaEn)
+    }
+
     companion object {
         /** El paquete de prueba, con usuarios y clientes ficticios que el celular tiene que descartar. */
         fun textoDelPaquete(): String =

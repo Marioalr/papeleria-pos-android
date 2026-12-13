@@ -430,5 +430,21 @@ class ContraElPosTest {
         )
         assertEquals(cotizacion.totalCentavos, venta.totalCentavos)
         assertEquals(250, venta.renglones)
+
+        // A5-11 & A5-06: el estado anuncia el formato actual, pilotoEleventa y existencias actualizadas tras cobrar.
+        val estadoActual = cliente.estado(direccion, alta.llave, celular)
+        assertTrue("La versión de existencias refleja la venta o mayor", (estadoActual.versionExistencias ?: 0L) >= copia.versionExistencias)
+        val estadoPublico = cliente.estado(direccion)
+        assertEquals(estadoPublico.pilotoEleventa, estadoActual.pilotoEleventa)
+        val cambiosPost = cliente.cambios(direccion, alta.llave, copia)
+        if (cambiosPost.paqueteCompleto == null) {
+            val aplicado = copia.aplicarClasificado(cambiosPost, System.currentTimeMillis())
+            assertTrue(aplicado is Copia.ResultadoCambios.SinCambios || aplicado is Copia.ResultadoCambios.SoloExistencias || aplicado is Copia.ResultadoCambios.Catalogo)
+        }
+
+        // Un 401 con llave falsa siempre responde «caja-sin-alta».
+        val noAutorizada = runCatching { cliente.paquete(direccion, "llave-falsa", celular) }.exceptionOrNull() as ErrorDelPos
+        assertEquals(401, noAutorizada.http)
+        assertEquals(ErrorDelPos.CAJA_SIN_ALTA, noAutorizada.codigo)
     }
 }

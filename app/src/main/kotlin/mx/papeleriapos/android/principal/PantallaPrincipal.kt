@@ -163,6 +163,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
     val (avisoVersion, actualizaApp) = versionAvisoFlujo.collectAsStateWithLifecycle(initialValue = null to false).value
     val cambio by vm.cambioDeSucursal.estado.collectAsStateWithLifecycle()
     val dePrueba by FuenteDeProductos.dePrueba.collectAsStateWithLifecycle()
+    val copiaDeLas by FuenteDeProductos.copiaDeLas.collectAsStateWithLifecycle()
     val razonMandar = razonParaMandar(ticket, catalogo, conAlta, dePrueba)
     // Lo que dice «Cobrar» apagado: lo mismo que impide mandarlo (sin alta, los productos de prueba, un código sin producto).
     val razonCobrar = if (ticket.renglones.isEmpty() && impresionesTicket.vacio) TICKET_VACIO else razonMandar
@@ -464,6 +465,7 @@ fun PantallaPrincipal(vm: EscanerViewModel, relleno: PaddingValues, alAbrir: (De
                     zurdo = zurdo,
                     sinAcceso = sinAcceso,
                     impresiones = impresionesTicket,
+                    copiaDeLas = copiaDeLas,
                 )
                 BarraDeAbajo(
                     modo = modo,

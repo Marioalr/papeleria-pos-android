@@ -159,26 +159,30 @@ fun HojaCobrar(
                     )
                 }
             }
-            // Cómo paga.
-            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (f in FormaDePago.entries) {
-                    val elegida = f == estado.forma
-                    Text(
-                        f.nombre,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (elegida) color.enContenedor else MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (elegida) color.contenedor else MaterialTheme.colorScheme.surfaceVariant)
-                            .selectable(selected = elegida, enabled = !estado.cobrando, role = Role.RadioButton) { acciones.forma(f) }
-                            .padding(horizontal = 4.dp, vertical = 14.dp)
-                            .testTag("forma-${f.name}"),
-                    )
+            // Cómo paga (auditoría 2, A5-06): en el piloto con eleventa solo se cobra en efectivo; tarjeta y transferencia se ocultan.
+            if (estado.soloEfectivo) {
+                Nota("Solo efectivo en esta tienda.", Modifier.testTag("cobro-solo-efectivo"))
+            } else {
+                Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (f in FormaDePago.entries) {
+                        val elegida = f == estado.forma
+                        Text(
+                            f.nombre,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (elegida) color.enContenedor else MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (elegida) color.contenedor else MaterialTheme.colorScheme.surfaceVariant)
+                                .selectable(selected = elegida, enabled = !estado.cobrando, role = Role.RadioButton) { acciones.forma(f) }
+                                .padding(horizontal = 4.dp, vertical = 14.dp)
+                                .testTag("forma-${f.name}"),
+                        )
+                    }
                 }
             }
             when (estado.forma) {

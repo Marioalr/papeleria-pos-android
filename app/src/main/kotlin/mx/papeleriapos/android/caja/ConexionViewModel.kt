@@ -176,7 +176,10 @@ class ConexionViewModel(app: Application, private val conexion: Conexion) : Andr
             } catch (e: ErrorDelPos) {
                 _paso.value = b.copy(trabajando = false, error = e.message)
             } catch (e: IOException) {
-                _paso.value = b.copy(trabajando = false, error = Diagnostico.alUsarIp(d, conexion.redAlFallar("No contestó la IP de la caja principal", d, e)))
+                _paso.value = b.copy(
+                    trabajando = false,
+                    error = Diagnostico.alElegir(d, conexion.redAlFallar("No contestó el servicio de la caja principal", d, e), falla = e, deBusqueda = direccion != null),
+                )
             }
         }
     }
@@ -216,7 +219,7 @@ class ConexionViewModel(app: Application, private val conexion: Conexion) : Andr
                 val primera = sucursales[0]
                 _paso.value = PasoAlta.Datos(
                     p.abierta, p.usuario.trim(), p.pin, sucursales, primera.id,
-                    nombre = Conexion.nombrePropuesto(p.usuario), serie = Conexion.seriePropuesta(primera.cajas),
+                    nombre = Conexion.nombrePropuesto(p.usuario, primera.cajas), serie = Conexion.seriePropuesta(primera.cajas),
                 )
             } catch (e: ErrorDelPos) {
                 _paso.value = p.copy(trabajando = false, error = e.message)
@@ -267,7 +270,10 @@ class ConexionViewModel(app: Application, private val conexion: Conexion) : Andr
     /** «No contestó la caja principal. Inténtalo otra vez.», con la causa abajo si se ve una (y al registro). */
     private fun noContesto(direccion: Direccion, que: String, e: IOException): String {
         val red = conexion.redAlFallar(que, direccion, e)
-        val causas = Diagnostico.causas(red, direccion.ip)
+        if (e is java.net.ConnectException) {
+            return "El servicio de Papelería POS no contestó en $direccion. Revisa que esté abierto e inténtalo otra vez."
+        }
+        val causas = Diagnostico.causas(red, direccion.ip).filterNot { it == CausaDeRed.OTRA_SUBRED }
         return (listOf("No contestó la caja principal. Inténtalo otra vez.") + Diagnostico.textos(causas, Diagnostico.Donde.IP, direccion.ip, red)).joinToString("\n")
     }
 
