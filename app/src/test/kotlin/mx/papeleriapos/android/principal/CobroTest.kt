@@ -494,4 +494,16 @@ class CobroTest {
         advanceUntilIdle()
         assertEquals(listOf("id-1"), anotadas)
     }
+
+    @Test
+    fun `un POS viejo que rechaza mas de 200 renglones muestra un aviso claro`() = runTest(hilo) {
+        val canal = Canal(listOf(caja1)).apply {
+            falla = NoSeMando("El ticket tiene demasiados productos (máximo 200).", codigo = "demasiados")
+        }
+        val c = cobrador(canal)
+        c.abrir(ticket(), catalogo)
+        advanceUntilIdle()
+        assertTrue(c.estado.value.error!!.contains("200 renglones"))
+        assertTrue(c.estado.value.error!!.contains("mándalo a una caja"))
+    }
 }

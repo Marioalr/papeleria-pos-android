@@ -75,6 +75,8 @@ internal class Analizador(
     private val config: StateFlow<ConfigEscaner>,
     private val senales: SenalesCamara,
     private val acciones: AccionesCamara,
+    private val relojNanos: () -> Long = SystemClock::elapsedRealtimeNanos,
+    private val fabricaMotor: ((ConfigEscaner) -> MotorDeLectura)? = null,
 ) : ImageAnalysis.Analyzer {
 
     /** Para las pruebas: ve cada resultado del motor con su transformación, en el hilo de análisis. */
@@ -206,7 +208,7 @@ internal class Analizador(
     }
 
     private fun procesar(imagen: ImageProxy) {
-        val ahora = SystemClock.elapsedRealtimeNanos()
+        val ahora = relojNanos()
         if (!primerCuadro) {
             // El primer cuadro tras abrir (o volver). La marca de la apertura se pone al terminar de analizarlo.
             primerCuadro = true
@@ -227,11 +229,8 @@ internal class Analizador(
             return
         }
         cuadrosAnalizados++
-        Trace.beginSection("escaner.cuadro")
-        try {
+        trazar("escaner.cuadro") {
             analizar(imagen, ahora)
-        } finally {
-            Trace.endSection()
         }
     }
 
@@ -247,21 +246,17 @@ internal class Analizador(
 
         // 1) El localizador mira el cuadro COMPLETO (~0.2 ms): tiene que poder guiar hacia la franja, y le dice al motor
         // automático si vale la pena su respaldo.
-        val inicioLocalizar = SystemClock.elapsedRealtimeNanos()
-        Trace.beginSection("escaner.localizar")
-        val loc = try {
+        val inicioLocalizar = relojNanos()
+        val loc = trazar("escaner.localizar") {
             localizador(ancho, alto).procesar(y, pasoFila, ancho, alto, preferidoX, preferidoY)
-        } finally {
-            Trace.endSection()
         }
-        val nanosLocalizar = SystemClock.elapsedRealtimeNanos() - inicioLocalizar
+        val nanosLocalizar = relojNanos() - inicioLocalizar
         medirLuz(y, pasoFila)
         val pareceCodigo = pareceCodigo(loc)
         observadorCuadro?.invoke(imagen, t, regionFranja)
 
         // 2) El motor lee la franja (o lo visible, para comparar).
-        Trace.beginSection("escaner.leer")
-        val resultado = try {
+        val resultado = trazar("escaner.leer") {
             lector.leer(
                 CuadroY(
                     y, pasoFila, ancho, alto, t.rotacion, if (cfg.recortarFranja) regionFranja else regionVisible, imagen,
@@ -272,8 +267,6 @@ internal class Analizador(
                     umbralSugerido = if (pareceCodigo) loc.umbral else -1,
                 ),
             )
-        } finally {
-            Trace.endSection()
         }
         observadorMotor?.invoke(resultado, t)
 
@@ -329,8 +322,7 @@ internal class Analizador(
         val indicacion = guia.actualizar(o)
         if (indicacion != indicacionRegistrada) {
             indicacionRegistrada = indicacion
-            Log.i(
-                ETIQUETA,
+            logI(
                 "Indicación: $indicacion (dx %.2f dy %.2f largo %.2f módulo %.1f nitidez %.2f brillo %.0f saturados %.2f enfoque %.2f%s%s)"
                     // Con punto decimal sin importar el idioma del celular, como los CSV.
                     .format(Locale.ROOT, o.dx, o.dy, o.largoRelativo, o.moduloPx, o.nitidez, o.brillo, o.saturados, o.proporcionEnfoque,
@@ -382,7 +374,7 @@ internal class Analizador(
             val c = aceptada.codigo
             // Del QR (tickets) no se registra el contenido.
             val valor = if (c.simbologia == Simbologia.QR) "(${c.normalizado.length} caracteres)" else c.normalizado
-            Log.i(ETIQUETA, "Leído ${c.simbologia.nombre} $valor en $ms ms con ${motorActual.nombre}" +
+            logI("Leído ${c.simbologia.nombre} $valor en $ms ms con ${motorActual.nombre}" +
                 (if (resultado.via != Via.DIRECTA) " (${resultado.via})" else "") + (if (aceptada.repetida) ", repetido" else ""))
             leidoHasta = ahora + NANOS_LEIDO
             cajaLeida = aceptada.caja ?: caja
@@ -397,7 +389,7 @@ internal class Analizador(
         if (caja != null && aceptada == null) enfocarCandidato(caja, t, ahora)
         ajustarLinterna(cfg, ahora)
 
-        val nanosCuadro = SystemClock.elapsedRealtimeNanos() - ahora
+        val nanosCuadro = relojNanos() - ahora
         if (ultimoCuadro > 0L) promedioIntervalo.agregar((ahora - ultimoCuadro).toFloat())
         ultimoCuadro = ahora
         promedioMotor.agregar(resultado.nanos / 1e6f)
@@ -414,7 +406,7 @@ internal class Analizador(
         val apertura = if (aperturaCambio) MarcasApertura.apertura else null
         if (apertura != null) {
             aperturaCambio = false
-            Log.i(ETIQUETA, "Apertura: " + apertura.resumen())
+            logI("Apertura: " + apertura.resumen())
         }
 
         val leyendo = ahora < leidoHasta
@@ -592,11 +584,11 @@ internal class Analizador(
         apagadoPedido = false
         if (linternaEncendida) acciones.encenderLinterna(false)
         if (zoomActual != zoomInicial) cambiarZoom(zoomInicial, ahora)
-        reiniciarSeguimiento()
+        reiniciarSeguimiento(olvidarLeidos = false)
         estado.update { it.copy(fase = Fase.PAUSADO, indicacion = Indicacion.APUNTA, cajaCodigo = null, sugerirLinterna = false) }
     }
 
-    private fun reiniciarSeguimiento() {
+    private fun reiniciarSeguimiento(olvidarLeidos: Boolean = false) {
         hayCandidato = false
         ultimoIndicio = 0L
         inicioCandidato = 0L
@@ -611,7 +603,7 @@ internal class Analizador(
         sugerirLinterna = false
         oscuroDesde = 0L
         guia.reiniciar()
-        confirmador.reiniciar()
+        if (olvidarLeidos) confirmador.reiniciar() else confirmador.pausar()
     }
 
     // ---- Órdenes del controlador (llegan por el ejecutor de análisis) ----
@@ -666,7 +658,7 @@ internal class Analizador(
         senales.reiniciar()
         baseProducidos = senales.producidos.get()
         ajustarZoomBase(zoomInicial, zoomTope)
-        ultimoEnfoque = SystemClock.elapsedRealtimeNanos()
+        ultimoEnfoque = relojNanos()
         forzarDiagnostico = true
     }
 
@@ -674,13 +666,13 @@ internal class Analizador(
     fun ajustarZoomBase(zoomInicial: Float, zoomTope: Float) {
         this.zoomInicial = zoomInicial
         this.zoomTope = max(zoomTope, zoomInicial)
-        cambiarZoom(zoomInicial, SystemClock.elapsedRealtimeNanos())
+        cambiarZoom(zoomInicial, relojNanos())
     }
 
     /** Sale de la pausa o de la retícula verde y vuelve a escanear. */
     fun reanudar() {
         if (cerrado) return
-        val ahora = SystemClock.elapsedRealtimeNanos()
+        val ahora = relojNanos()
         val estabaPausado = pausado
         olvidarError()
         pausado = false
@@ -688,14 +680,14 @@ internal class Analizador(
         ultimaActividad = ahora
         inicioReanudar = ahora
         linternaAutomaticaPedida = false
-        if (estabaPausado) reiniciarSeguimiento() else leidoHasta = 0L
+        if (estabaPausado) reiniciarSeguimiento(olvidarLeidos = false) else leidoHasta = 0L
         if (primerCuadro) estado.update { it.copy(fase = Fase.ESCANEANDO, indicacion = Indicacion.APUNTA, cajaCodigo = null) }
     }
 
     /** Enfoca donde tocaron (región visible normalizada); sin cuadros todavía, al centro. */
     fun enfocarVisible(x: Float, y: Float) {
         val t = transformacion
-        ultimoEnfoque = SystemClock.elapsedRealtimeNanos()
+        ultimoEnfoque = relojNanos()
         if (t == null || cacheAncho == 0) {
             acciones.enfocar(0.5f, 0.5f)
             return
@@ -711,7 +703,7 @@ internal class Analizador(
         // También en pausa: el primer cuadro al volver vuelve a pedir el zoom (la cámara se abre de nuevo); procesar()
         // no sale de la pausa por eso.
         primerCuadro = false
-        reiniciarSeguimiento()
+        reiniciarSeguimiento(olvidarLeidos = false)
         if (zoomActual != zoomInicial) zoomActual = zoomInicial
         // Corre después del último cuadro en camino: lo que ese cuadro haya publicado se corrige aquí.
         estado.update {
@@ -731,7 +723,7 @@ internal class Analizador(
         primerCuadro = false
         pausado = false
         apagadoPedido = false
-        reiniciarSeguimiento()
+        reiniciarSeguimiento(olvidarLeidos = true)
     }
 
     /** La cámara se volvió a abrir sola (p. ej. otra app la soltó): el primer cuadro vuelve a pedir el zoom. */
@@ -743,12 +735,12 @@ internal class Analizador(
     // ---- Auxiliares ----
 
     private fun crear(cfg: ConfigEscaner): MotorDeLectura {
-        val nuevo = try {
+        val nuevo = fabricaMotor?.invoke(cfg) ?: try {
             crearMotor(cfg.motor, cfg.simbologias, cfg.leerGirados)
         } catch (e: Throwable) {
             if (e is VirtualMachineError || cfg.motor == Motor.ML_KIT) throw e
             // Si zxing-cpp no carga (biblioteca nativa), se sigue con ML Kit.
-            Log.e(ETIQUETA, "No se pudo crear ${cfg.motor.nombre}; se usa ML Kit", e)
+            logE("No se pudo crear ${cfg.motor.nombre}; se usa ML Kit", e)
             crearMotor(Motor.ML_KIT, cfg.simbologias)
         }
         motor = nuevo
@@ -796,10 +788,7 @@ internal class Analizador(
         textoFranja = "${regionFranja.ancho}x${regionFranja.alto}"
         tamanoMira = min(regionFranja.ancho.toFloat() / imagen.width, regionFranja.alto.toFloat() / imagen.height).coerceIn(0.05f, 1f)
         pedirLuzEnMira(cfg)
-        Log.i(
-            ETIQUETA,
-            "Geometría: buffer $textoResolucion, visible $regionVisible, rotación $rotacion°, franja $regionFranja",
-        )
+        logI("Geometría: buffer $textoResolucion, visible $regionVisible, rotación $rotacion°, franja $regionFranja")
         transformacion = t
         forzarDiagnostico = true
         return t
@@ -910,10 +899,41 @@ internal class Analizador(
         // Un cuadro sin analizar no puede unir dos lecturas como seguidas.
         confirmador.cortarRacha()
         errores++
-        if (errores == 1 || errores % 100 == 0) Log.e(ETIQUETA, "Falló el análisis de un cuadro ($errores seguidos)", e)
+        if (errores == 1 || errores % 100 == 0) logE("Falló el análisis de un cuadro ($errores seguidos)", e)
         if (!enError) {
             enError = true
             estado.update { it.copy(fase = Fase.ERROR, mensajeError = "No se pudo analizar la imagen de la cámara.") }
+        }
+    }
+
+    private inline fun <T> trazar(nombre: String, bloque: () -> T): T {
+        val iniciado = try {
+            Trace.beginSection(nombre)
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
+        return try {
+            bloque()
+        } finally {
+            if (iniciado) try {
+                Trace.endSection()
+            } catch (_: RuntimeException) {
+            }
+        }
+    }
+
+    private fun logI(mensaje: String) {
+        try {
+            Log.i(ETIQUETA, mensaje)
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    private fun logE(mensaje: String, e: Throwable) {
+        try {
+            Log.e(ETIQUETA, mensaje, e)
+        } catch (_: RuntimeException) {
         }
     }
 

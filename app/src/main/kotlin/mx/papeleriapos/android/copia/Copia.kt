@@ -111,6 +111,9 @@ data class Copia(
         if (existencia == null || !p.llevaInventario) p else p.copy(existencia = existencia)
 
     companion object {
+        /** Formato máximo de copia del catálogo que entiende esta versión de la app (`VersionesDeLaCopia.Formato` en POS). */
+        const val FORMATO_MAXIMO = 5
+
         /** La copia desde el paquete completo. Lo que el paquete trae de más (usuarios, clientes…) ya no está en [p]. */
         fun dePaquete(p: PaqueteDto, ahora: Long): Copia = Copia(
             version = p.version,

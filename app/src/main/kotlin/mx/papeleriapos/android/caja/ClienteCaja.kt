@@ -1,10 +1,14 @@
 package mx.papeleriapos.android.caja
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.decodeFromStream
+import mx.papeleriapos.android.BuildConfig
 import mx.papeleriapos.android.copia.Copia
 import mx.papeleriapos.android.impresiones.ImpresionesDelCelularDto
 import okhttp3.Call
@@ -27,9 +31,13 @@ class ErrorDelPos(val http: Int, mensaje: String, val codigo: String? = null, va
     /** 401 «caja-sin-alta»: el dueño le quitó la llave a este celular (o la caja principal es otra base). */
     val sinAlta: Boolean get() = http == 401 && codigo == CAJA_SIN_ALTA
 
+    /** 426 «actualiza-app»: la caja principal rechazó esta versión de la app. */
+    val actualizaApp: Boolean get() = http == 426 || codigo == ACTUALIZA_APP
+
     companion object {
         const val CAJA_SIN_ALTA = "caja-sin-alta"
         const val UNA_SOLA_CAJA = "una-sola-caja"
+        const val ACTUALIZA_APP = "actualiza-app"
     }
 }
 
@@ -52,7 +60,12 @@ class ClienteCaja(
     private val base: OkHttpClient = clienteBase(),
     private val msRespuesta: Long = MS_RESPUESTA,
     private val msSaludo: Long = LlaveFijada.MS_SALUDO,
+    private val appVersion: String = BuildConfig.VERSION_NAME,
+    private val protocoloApp: Int = PROTOCOLO_APP,
 ) {
+    private val _posDesactualizado = MutableStateFlow(false)
+    /** True cuando la última respuesta del servicio no trajo protocolo compatible (POS anterior a 3E). */
+    val posDesactualizado: StateFlow<Boolean> = _posDesactualizado.asStateFlow()
     /** El cliente fijado a la llave del servicio de la última llamada por TLS; otro (y las conexiones de antes se tiran) si cambia. */
     private var fijado: Pair<String, OkHttpClient>? = null
     private val candado = Any()
@@ -101,9 +114,12 @@ class ClienteCaja(
         try {
             val cliente = contacto.cliente.newBuilder().readTimeout(msRespuesta, TimeUnit.MILLISECONDS)
                 .callTimeout(msRespuesta + MS_CONEXION + msSaludo, TimeUnit.MILLISECONDS).build()
-            val peticion = Request.Builder().url(Direccion(ip, puertoCifrado).urlCifrada + "api/estado").build()
-            val estado = cliente.newCall(peticion).execute().use { leer<EstadoServicioDto>(it) }
-            EstadoCifrado(estado, contacto.llave ?: throw IOException("La caja principal no dio su llave."))
+            val peticion = Request.Builder().url(Direccion(ip, puertoCifrado).urlCifrada + "api/estado").conVersionApp().build()
+            val (estado, posViejo) = cliente.newCall(peticion).execute().use { resp ->
+                val viejo = protocoloIncompatible(resp)
+                leer<EstadoServicioDto>(resp) to viejo
+            }
+            EstadoCifrado(estado, contacto.llave ?: throw IOException("La caja principal no dio su llave."), posViejo)
         } finally {
             contacto.cerrar()
         }
@@ -147,7 +163,7 @@ class ClienteCaja(
         try {
             val cliente = contacto.cliente.newBuilder().readTimeout(msRespuesta, TimeUnit.MILLISECONDS)
                 .callTimeout(msRespuesta + MS_CONEXION + msSaludo, TimeUnit.MILLISECONDS).build()
-            val peticion = Request.Builder().url(cifrada.urlCifrada + "api/identidad/2?caja=$cajaId&reto=$reto").build()
+            val peticion = Request.Builder().url(cifrada.urlCifrada + "api/identidad/2?caja=$cajaId&reto=$reto").conVersionApp().build()
             val respuesta = cliente.newCall(peticion).execute().use { leer<IdentidadServicioDosDto>(it) }
             IdentidadVista(respuesta, contacto.llave ?: throw IOException("La caja principal no dio su llave."))
         } finally {
@@ -247,10 +263,14 @@ class ClienteCaja(
      * no tiene (204 o 404).
      */
     suspend fun miniaturaDeImpresion(direccion: Direccion, llave: String, cajaId: String, ruta: String): ByteArray? = withContext(Dispatchers.IO) {
-        val peticion = Request.Builder().url(direccion.url + "api/cajas/$cajaId/impresiones/$ruta/miniatura").header(ENCABEZADO_LLAVE, llave).build()
+        val peticion = Request.Builder().url(direccion.url + "api/cajas/$cajaId/impresiones/$ruta/miniatura").conVersionApp().header(ENCABEZADO_LLAVE, llave).build()
         conTiempo(direccion, msRespuesta).newCall(peticion).execute().use { respuesta ->
-            if (respuesta.code == 204 || respuesta.code == 404) return@use null
+            if (respuesta.code == 204 || respuesta.code == 404) {
+                revisarProtocoloPos(respuesta)
+                return@use null
+            }
             if (!respuesta.isSuccessful) throw errorDe(respuesta)
+            revisarProtocoloPos(respuesta)
             val cuerpo = respuesta.body ?: return@use null
             cuerpo.source().use { fuente ->
                 if (fuente.request(MAXIMO_FOTO + 1)) throw IOException("La miniatura pesa demasiado")
@@ -267,16 +287,23 @@ class ClienteCaja(
 
     /** `POST /api/fotos/{varianteId}/quitar` con `{}`: contesta 204 sin cuerpo, también si no tenía foto. */
     suspend fun quitarFoto(direccion: Direccion, llave: String, varianteId: String) = withContext(Dispatchers.IO) {
-        val peticion = Request.Builder().url(direccion.url + "api/fotos/$varianteId/quitar").header(ENCABEZADO_LLAVE, llave).post("{}".toRequestBody(JSON)).build()
-        conTiempo(direccion, msRespuesta).newCall(peticion).execute().use { if (!it.isSuccessful) throw errorDe(it) }
+        val peticion = Request.Builder().url(direccion.url + "api/fotos/$varianteId/quitar").conVersionApp().header(ENCABEZADO_LLAVE, llave).post("{}".toRequestBody(JSON)).build()
+        conTiempo(direccion, msRespuesta).newCall(peticion).execute().use {
+            if (!it.isSuccessful) throw errorDe(it)
+            revisarProtocoloPos(it)
+        }
     }
 
     /** `GET /api/fotos/{varianteId}`: el JPEG guardado (unos 20 KB); null si ese producto no tiene foto (404). */
     suspend fun bajarFoto(direccion: Direccion, llave: String, varianteId: String): ByteArray? = withContext(Dispatchers.IO) {
-        val peticion = Request.Builder().url(direccion.url + "api/fotos/$varianteId").header(ENCABEZADO_LLAVE, llave).build()
+        val peticion = Request.Builder().url(direccion.url + "api/fotos/$varianteId").conVersionApp().header(ENCABEZADO_LLAVE, llave).build()
         conTiempo(direccion, msRespuesta).newCall(peticion).execute().use { respuesta ->
-            if (respuesta.code == 404) return@use null
+            if (respuesta.code == 404) {
+                revisarProtocoloPos(respuesta)
+                return@use null
+            }
             if (!respuesta.isSuccessful) throw errorDe(respuesta)
+            revisarProtocoloPos(respuesta)
             val cuerpo = respuesta.body ?: throw IOException("Sin respuesta")
             // Una foto guardada pesa unos 20 KB: más de 1 MB no es una foto del POS.
             if (cuerpo.contentLength() > MAXIMO_FOTO) throw IOException("La foto pesa demasiado")
@@ -297,7 +324,7 @@ class ClienteCaja(
         metodo: String = "POST",
         sinTipo: Boolean = false,
     ): T = withContext(Dispatchers.IO) {
-        val peticion = Request.Builder().url(direccion.url + ruta).apply {
+        val peticion = Request.Builder().url(direccion.url + ruta).conVersionApp().apply {
             if (llave != null) header(ENCABEZADO_LLAVE, llave)
             if (cuerpo != null) method(metodo, cuerpo.toRequestBody(if (sinTipo) null else JSON))
         }.build()
@@ -306,13 +333,17 @@ class ClienteCaja(
 
     /** Un POST cuya respuesta no trae nada que leer (202, 204): solo si dijo que sí. */
     private suspend fun enviar(direccion: Direccion, ruta: String, llave: String, msLeer: Long, cuerpo: String) = withContext(Dispatchers.IO) {
-        val peticion = Request.Builder().url(direccion.url + ruta).header(ENCABEZADO_LLAVE, llave).post(cuerpo.toRequestBody(JSON)).build()
-        conTiempo(direccion, msLeer).newCall(peticion).execute().use { if (!it.isSuccessful) throw errorDe(it) }
+        val peticion = Request.Builder().url(direccion.url + ruta).conVersionApp().header(ENCABEZADO_LLAVE, llave).post(cuerpo.toRequestBody(JSON)).build()
+        conTiempo(direccion, msLeer).newCall(peticion).execute().use {
+            if (!it.isSuccessful) throw errorDe(it)
+            revisarProtocoloPos(it)
+        }
     }
 
     @OptIn(ExperimentalSerializationApi::class)
     private inline fun <reified T> leer(respuesta: Response): T {
         if (!respuesta.isSuccessful) throw errorDe(respuesta)
+        revisarProtocoloPos(respuesta)
         val flujo = respuesta.body?.byteStream() ?: throw IOException("Sin respuesta")
         return try {
             JsonDelPos.decodeFromStream<T>(flujo)
@@ -326,11 +357,28 @@ class ClienteCaja(
     /** Un GET que puede contestar 204 (sin cambios): entonces null. */
     private suspend inline fun <reified T> pedirOVacio(direccion: Direccion, ruta: String, llave: String, msLeer: Long): T? =
         withContext(Dispatchers.IO) {
-            val peticion = Request.Builder().url(direccion.url + ruta).header(ENCABEZADO_LLAVE, llave).build()
+            val peticion = Request.Builder().url(direccion.url + ruta).conVersionApp().header(ENCABEZADO_LLAVE, llave).build()
             conTiempo(direccion, msLeer).newCall(peticion).execute().use { respuesta ->
-                if (respuesta.code == 204) null else leer<T>(respuesta)
+                if (respuesta.code == 204) {
+                    revisarProtocoloPos(respuesta)
+                    null
+                } else {
+                    leer<T>(respuesta)
+                }
             }
         }
+
+    private fun Request.Builder.conVersionApp(): Request.Builder =
+        header(ENCABEZADO_APP_PROTOCOLO, protocoloApp.toString()).header(ENCABEZADO_APP_VERSION, appVersion)
+
+    private fun protocoloIncompatible(respuesta: Response): Boolean {
+        val protocolo = respuesta.header(ENCABEZADO_POS_PROTOCOLO)?.trim()?.toIntOrNull()
+        return protocolo == null || protocolo < PROTOCOLO_MINIMO_POS
+    }
+
+    private fun revisarProtocoloPos(respuesta: Response) {
+        _posDesactualizado.value = protocoloIncompatible(respuesta)
+    }
 
     private fun errorDe(respuesta: Response): ErrorDelPos {
         val texto = try {
@@ -348,14 +396,23 @@ class ClienteCaja(
                 401 -> "El servicio no reconoce la llave de este celular."
                 403 -> "El servicio no lo permite."
                 404 -> "No está."
+                426 -> ACTUALIZA_APP
                 else -> "El servicio contestó ${respuesta.code}."
             }
         }
-        return ErrorDelPos(respuesta.code, mensaje, error.codigo?.ifBlank { null }, texto.takeIf { respuesta.code == 409 })
+        val codigo = error.codigo?.ifBlank { null } ?: if (respuesta.code == 426) ErrorDelPos.ACTUALIZA_APP else null
+        return ErrorDelPos(respuesta.code, mensaje, codigo, texto.takeIf { respuesta.code == 409 })
     }
 
     companion object {
         const val ENCABEZADO_LLAVE = "X-Caja-Llave"
+        const val ENCABEZADO_APP_PROTOCOLO = "X-App-Protocolo"
+        const val ENCABEZADO_APP_VERSION = "X-App-Version"
+        const val ENCABEZADO_POS_PROTOCOLO = "X-Pos-Protocolo"
+        const val ENCABEZADO_POS_MIN_APP = "X-Pos-Min-App"
+        const val PROTOCOLO_APP = 2
+        const val PROTOCOLO_MINIMO_POS = 2
+        const val ACTUALIZA_APP = "Actualiza la app del celular: esta versión ya no es compatible con Papelería POS."
 
         /** Lo que se dice si la llave del servicio en la respuesta del alta no es la del certificado (como `AltaCifrada.AltaAsync`). */
         const val OTRA_LLAVE_EN_EL_ALTA = "La caja principal contestó el alta con otra llave: no se guardó nada. Vuelve a empezar."
@@ -431,7 +488,7 @@ class ClienteCaja(
 }
 
 /** Lo que contestó `api/estado` en el primer contacto del alta por TLS, y la llave del certificado de ese saludo. */
-data class EstadoCifrado(val estado: EstadoServicioDto, val llaveVista: String)
+data class EstadoCifrado(val estado: EstadoServicioDto, val llaveVista: String, val posDesactualizado: Boolean = false)
 
 /** Lo que contestó `api/identidad/2`, y la llave del certificado del saludo en que contestó. */
 data class IdentidadVista(val respuesta: IdentidadServicioDosDto, val llaveVista: String)

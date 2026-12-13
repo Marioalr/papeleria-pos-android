@@ -160,6 +160,20 @@ class Confirmador(val reglas: ReglasConfirmacion = ReglasConfirmacion()) {
         historia.fill(null); cuentaHistoria.fill(0)
     }
 
+    /**
+     * Pausa o detención de la cámara (auditoría 2, A5-O02): limpia la racha de consenso y las cajas del cuadro en curso, pero
+     * conserva los códigos recién aceptados para que al volver con el mismo código aún frente a la cámara no se sume otra vez.
+     * Cada código aún bloqueado empieza sin ausencia acumulada: debe salir de la mira tras volver antes de rearmarse.
+     */
+    fun pausar() {
+        yaLeidoEnCuadro = false
+        historia.fill(null); cuentaHistoria.fill(0); cuadro = -1
+        cajas.fill(null); cajasInvalidas.fill(null); invalidas = 0
+        for (r in 0 until RECIENTES) {
+            if (recCodigo[r] != null && !recRearmado[r]) recAusenteDesde[r] = -1L
+        }
+    }
+
     fun reiniciar() {
         yaLeidoEnCuadro = false
         historia.fill(null); cuentaHistoria.fill(0); cuadro = -1
