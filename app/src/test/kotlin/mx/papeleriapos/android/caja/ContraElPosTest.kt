@@ -383,4 +383,52 @@ class ContraElPosTest {
             assertEquals("imagen", e.codigo)
         }
     }
+
+    /**
+     * Acuerdo de versiones (A5-05) y tickets con más de 200 renglones (A5-04) contra el servicio del POS de verdad.
+     */
+    @Test
+    fun `acuerdo de versiones y ticket con mas de 200 renglones se entienden con el POS`() = runBlocking {
+        assumeTrue("Sin POS_URL no corre", url != null)
+        val cliente = ClienteCaja()
+        val direccion = cliente.cifradaDe(RedLocal.direccionDe(url!!)!!)
+        cliente.estado(direccion)
+        assertFalse("El POS al día anuncia protocolo >= 2", cliente.posDesactualizado.value)
+
+        // Una app con versión/protocolo anterior recibe 426 «actualiza-app».
+        val clienteViejo = ClienteCaja(appVersion = "0.5.11", protocoloApp = 1)
+        try {
+            clienteViejo.estado(direccion)
+            fail("Una app vieja debió recibir 426 actualiza-app")
+        } catch (e: ErrorDelPos) {
+            assertEquals(426, e.http)
+            assertTrue(e.actualizaApp)
+        }
+
+        // Un ticket con 250 renglones (> 200) se cotiza y se cobra en una sola llamada.
+        val sucursal = cliente.opcionesDeAlta(direccion, usuario, pin)[0]
+        val alta = cliente.darDeAlta(direccion, SolicitudAltaCaja(usuario, pin, sucursal.id, null, "Celular 250", Conexion.seriePropuesta(sucursal.cajas), "Prueba JVM"))
+        val celular = alta.caja.id
+        val copia = Copia.dePaquete(cliente.paquete(direccion, alta.llave, celular), System.currentTimeMillis())
+        val productos = ProductosDeLaCopia.armar(copia)
+        val producto = productos.productos.first { it.cobro != null && it.base == null && it.precio in 100..50_000 && it.promocion == null }
+        var ticket = ListaLecturas().agregarDelCatalogo(producto.clave, 1L, cantidad = 1)
+        repeat(249) { i -> ticket = ticket.agregarComun(100L + i, 2L + i) }
+        val renglones = renglonesParaMandar(ticket, productos)
+        assertEquals(250, renglones.size)
+
+        val cotizacion = cliente.cotizar(direccion, alta.llave, celular, SolicitudCotizar(renglones))
+        assertEquals(250, cotizacion.lineas.size)
+
+        val conTurno = cliente.paraMandar(direccion, alta.llave, celular).filter { it.turnoAbierto }
+        assumeTrue("Sin una caja con turno abierto no se puede cobrar", conTurno.isNotEmpty())
+        val venta = cliente.cobrar(
+            direccion,
+            alta.llave,
+            celular,
+            SolicitudCobrar(UUID.randomUUID().toString(), renglones, listOf(CobroPedido(0, cotizacion.efectivoCentavos)), caja = conTurno[0].id, totalVisto = cotizacion.totalCentavos, imprimir = false),
+        )
+        assertEquals(cotizacion.totalCentavos, venta.totalCentavos)
+        assertEquals(250, venta.renglones)
+    }
 }

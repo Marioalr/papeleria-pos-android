@@ -239,5 +239,6 @@ internal fun textoConexion(c: EstadoConexion, productos: CatalogoDeProductos?, d
         c.bajando -> "bajando la copia"
         else -> "sin copia todavía"
     }
-    return "${alta.caja.nombre} · $copia$red"
+    val version = c.avisoVersion?.let { " · $it" }.orEmpty()
+    return "${alta.caja.nombre} · $copia$red$version"
 }

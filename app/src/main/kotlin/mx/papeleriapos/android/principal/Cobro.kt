@@ -494,6 +494,8 @@ class Cobrador(
 
     private fun mensajeDe(e: NoSeMando): String = when {
         e.http == 404 && e.codigo == null -> POS_SIN_COBRO
+        e.codigo == "demasiados" && renglones.size <= 2_000 ->
+            "La caja principal en su versión actual solo cobra hasta 200 renglones: actualízala o mándalo a una caja."
         // Sin respuesta al cobrar (o un error sin código): no se sabe si se cobró. Con el mismo Id (guardado con el ticket),
         // volver a cobrar no cobra dos veces. Lo que dijo el servicio también se enseña: puede repetirse en cada intento.
         _estado.value.cobrando && !e.rechazado -> listOfNotNull(e.message?.takeIf { it.isNotBlank() }, EN_DUDA).joinToString(" ")

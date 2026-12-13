@@ -201,4 +201,43 @@ class MandarTest {
             JsonDelPos.encodeToString(mx.papeleriapos.android.caja.RenglonMandado.serializer(), r),
         )
     }
+
+    @Test
+    fun `un ticket con mas de 200 renglones se manda completo y ante POS viejo se parte en lotes de 200`() = runTest(hilo) {
+        var grande = ListaLecturas()
+        repeat(250) { i -> grande = grande.agregarComun(1000L + i, 1) }
+
+        // POS al día: acepta los 250 renglones de una sola vez.
+        val canalModerno = Canal()
+        val mModerno = mandador(canalModerno)
+        mModerno.cargar()
+        advanceUntilIdle()
+        var avisoModerno: String? = null
+        mModerno.mandar(grande, catalogo) { t, _ -> avisoModerno = t }
+        advanceUntilIdle()
+        assertEquals(1, canalModerno.mandadas.size)
+        assertEquals(250, canalModerno.mandadas.single().renglones.size)
+        assertNull(mModerno.estado.value.error)
+        assertTrue(avisoModerno!!.startsWith("Enviado a Caja 2"))
+
+        // POS viejo (rechaza > 200 con código "demasiados"): parte en lotes de hasta 200 sin perder renglones.
+        val canalViejo = Canal().apply {
+            respuesta = { s ->
+                if (s.renglones.size > 200) throw NoSeMando("El ticket tiene demasiados productos (máximo 200).", "demasiados")
+                TicketMandadoDto(s.id, s.destino, "Caja 2", s.renglones.size, s.renglones.size.toDouble(), 10_000, recibido = true)
+            }
+        }
+        val mViejo = mandador(canalViejo)
+        mViejo.cargar()
+        advanceUntilIdle()
+        var avisoViejo: String? = null
+        mViejo.mandar(grande, catalogo) { t, _ -> avisoViejo = t }
+        advanceUntilIdle()
+        val enviados = canalViejo.mandadas.filter { it.renglones.size <= 200 }
+        assertEquals(2, enviados.size)
+        assertEquals(listOf(200, 50), enviados.map { it.renglones.size })
+        assertEquals(2, enviados.map { it.id }.distinct().size)
+        assertNull(mViejo.estado.value.error)
+        assertTrue(avisoViejo!!.contains("2 partes"))
+    }
 }

@@ -50,6 +50,46 @@ fun renglonesDelConteo(conteo: ListaLecturas, catalogo: CatalogoDeProductos): Li
 fun utc(ms: Long): String =
     SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(ms))
 
+/** Lo más que acepta el POS en una sola lista de conteo (`ApiConteosDelCelular.MaximoRenglones`). */
+const val MAX_RENGLONES_CONTEO = 500
+
+/**
+ * Parte [renglones] en lotes de hasta [maximo] cuidando que las presentaciones de un mismo producto queden en el mismo lote
+ * (dos listas separadas con el mismo producto se reemplazarían en el POS en lugar de sumarse).
+ */
+internal fun partirConteoEnLotes(renglones: List<RenglonContado>, maximo: Int = MAX_RENGLONES_CONTEO): List<List<RenglonContado>> {
+    require(maximo > 0)
+    if (renglones.size <= maximo) return listOf(renglones)
+    val grupos = LinkedHashMap<String, MutableList<RenglonContado>>()
+    renglones.forEachIndexed { indice, r ->
+        val clave = r.varianteId ?: r.codigo ?: "#$indice"
+        grupos.getOrPut(clave) { ArrayList(1) }.add(r)
+    }
+    val lotes = ArrayList<List<RenglonContado>>()
+    var actual = ArrayList<RenglonContado>(minOf(renglones.size, maximo))
+    for (grupo in grupos.values) {
+        if (grupo.size > maximo) {
+            if (actual.isNotEmpty()) {
+                lotes.add(actual)
+                actual = ArrayList(minOf(renglones.size, maximo))
+            }
+            for (parte in grupo.chunked(maximo)) lotes.add(parte)
+            continue
+        }
+        if (actual.size + grupo.size > maximo) {
+            lotes.add(actual)
+            actual = ArrayList(minOf(renglones.size, maximo))
+        }
+        actual.addAll(grupo)
+    }
+    if (actual.isNotEmpty()) lotes.add(actual)
+    return lotes
+}
+
+/** UUID determinista por lote cuando un conteo de > 500 renglones se parte: reintentar manda los mismos id al POS. */
+internal fun idDeLoteDeConteo(baseId: String, indice: Int): String =
+    UUID.nameUUIDFromBytes("$baseId:conteo:$indice".toByteArray(Charsets.UTF_8)).toString()
+
 /**
  * El id de la lista que se está mandando, guardado con ella (en el disco: sobrevive a que Android cierre la app). La misma
  * lista mandada otra vez lleva el mismo id (si la respuesta se perdió, el POS no la duplica), en el orden que sea (tocar un
@@ -162,18 +202,37 @@ class Contador(
         val ahora = reloj()
         // Lo que va, como está ahora en el conteo (los artículos comunes no van).
         val mandados = conteo.renglones.filter { it.comunCentavos == null }
-        val solicitud = SolicitudMandarConteo(
-            id = ids.de(renglones),
-            destino = caja.id,
-            // La de la lista: cuando se escaneó lo último. Cada renglón trae la suya.
-            contadoUtc = conteo.renglones.maxOfOrNull { it.hora }?.let(::utc),
-            enviadoUtc = utc(ahora),
-            renglones = renglones,
-        )
+        val baseId = ids.de(renglones)
+        val lotes = partirConteoEnLotes(renglones)
+        val listaContadoUtc = conteo.renglones.maxOfOrNull { it.hora }?.let(::utc)
+        val enviadoUtc = utc(ahora)
+        val solicitudes = lotes.mapIndexed { indice, lote ->
+            SolicitudMandarConteo(
+                id = if (lotes.size == 1) baseId else idDeLoteDeConteo(baseId, indice),
+                destino = caja.id,
+                // La de la lista (o la más reciente del lote si se partió en varios): cuando se escaneó lo último.
+                contadoUtc = if (lotes.size == 1) listaContadoUtc else (lote.mapNotNull { it.contadoUtc }.maxOrNull() ?: listaContadoUtc),
+                enviadoUtc = enviadoUtc,
+                renglones = lote,
+            )
+        }
         _estado.update { it.copy(mandando = true, error = null) }
         trabajo = alcance.launch {
             try {
-                val r = canal.mandarConteo(solicitud)
+                val respuestas = ArrayList<ConteoMandadoDto>(solicitudes.size)
+                for (solicitud in solicitudes) {
+                    respuestas.add(canal.mandarConteo(solicitud))
+                }
+                val r = if (respuestas.size == 1) {
+                    respuestas.single()
+                } else {
+                    respuestas.last().copy(
+                        id = baseId,
+                        productos = respuestas.sumOf { it.productos },
+                        aplicados = respuestas.sumOf { it.aplicados },
+                        renglones = respuestas.flatMap { it.renglones },
+                    )
+                }
                 guardarUltima(caja.id)
                 ids.olvidar()
                 _estado.update { it.copy(mandando = false) }

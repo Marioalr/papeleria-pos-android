@@ -561,7 +561,15 @@ class Mandador(
         _estado.update { it.copy(mandando = true, error = null) }
         trabajo = alcance.launch {
             try {
-                val r = canal.mandar(SolicitudMandarTicket(id, caja.id, renglones, impresiones.delModulo, impresiones.controlPrint))
+                var partes = 1
+                val r = try {
+                    canal.mandar(SolicitudMandarTicket(id, caja.id, renglones, impresiones.delModulo, impresiones.controlPrint))
+                } catch (e: NoSeMando) {
+                    if (e.codigo != "demasiados" || renglones.size <= MAX_RENGLONES_TICKET_LEGACY) throw e
+                    // Un POS anterior a 3E todavía limita a 200 renglones por petición: lo mandamos en lotes sin perder ninguno.
+                    partes = (renglones.size + MAX_RENGLONES_TICKET_LEGACY - 1) / MAX_RENGLONES_TICKET_LEGACY
+                    mandarPorLotes(id, caja.id, renglones, impresiones)
+                }
                 guardarUltima(caja.id)
                 if (r.recibido) {
                     // Ya lo tiene la caja: el siguiente ticket es otro. Si antes salió con otro contenido y no contestó, la caja
@@ -569,10 +577,11 @@ class Mandador(
                     // que está en las dos, y lo demás se queda para revisarlo.
                     val antes = ids.salidasDe(id).filter { !it.cobro && it.n != salida.n && !it.contenido.mismoQue(contenido) }
                     _estado.update { it.copy(mandando = false) }
+                    val textoBase = if (partes > 1) "${textoEnviado(r)} (en $partes partes)" else textoEnviado(r)
                     if (antes.isEmpty()) {
-                        alMandar(textoEnviado(r), contenido)
+                        alMandar(textoBase, contenido)
                     } else {
-                        alMandar("${textoEnviado(r)} · revisa con la caja: puede tenerlo como estaba antes", antes.fold(contenido) { a, s -> a.comun(s.contenido) })
+                        alMandar("$textoBase · revisa con la caja: puede tenerlo como estaba antes", antes.fold(contenido) { a, s -> a.comun(s.contenido) })
                     }
                     // Primero el ticket sin lo mandado en el disco, y después se cierra el Id (sin cortarse a la mitad). Si no
                     // quedó en el disco, el Id sigue en duda ahí; en este proceso ya salió (el ticket que sigue lleva otro).
@@ -599,7 +608,42 @@ class Mandador(
         }
     }
 
+    private suspend fun mandarPorLotes(
+        baseId: String,
+        cajaId: String,
+        renglones: List<RenglonMandado>,
+        impresiones: ImpresionesDelTicket,
+    ): TicketMandadoDto {
+        val lotes = renglones.chunked(MAX_RENGLONES_TICKET_LEGACY)
+        val respuestas = ArrayList<TicketMandadoDto>(lotes.size)
+        for ((indice, lote) in lotes.withIndex()) {
+            val loteId = UUID.nameUUIDFromBytes("$baseId:lote:$indice".toByteArray(Charsets.UTF_8)).toString()
+            val ultimo = indice == lotes.lastIndex
+            val resp = canal.mandar(
+                SolicitudMandarTicket(
+                    id = loteId,
+                    destino = cajaId,
+                    renglones = lote,
+                    impresiones = if (ultimo) impresiones.delModulo else null,
+                    impresionesControlPrint = if (ultimo) impresiones.controlPrint else null,
+                ),
+            )
+            respuestas.add(resp)
+            if (!resp.recibido) return resp
+        }
+        return respuestas.last().copy(
+            id = baseId,
+            renglones = respuestas.sumOf { it.renglones },
+            articulos = respuestas.sumOf { it.articulos },
+            totalCentavos = respuestas.sumOf { it.totalCentavos },
+            recibido = true,
+        )
+    }
+
     companion object {
+        /** Tope de un POS anterior a 3E (`ApiTicketsDelCelular.MaximoRenglones` antes de subirlo a 2000). */
+        const val MAX_RENGLONES_TICKET_LEGACY = 200
+
         /** El celular no pudo guardar que el ticket sale (sin espacio, un error de Android): no se manda, y se dice cómo seguir. */
         const val SIN_DISCO =
             "No se mandó: el celular no pudo guardar el envío antes de mandarlo (¿sin espacio?). Libera espacio y vuelve a mandarlo, o cóbralo en la caja."

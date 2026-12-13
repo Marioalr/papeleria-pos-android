@@ -166,6 +166,11 @@ private fun Conectada(alta: Alta, estado: EstadoConexion) {
     )
     if (estado.red == Red.CAIDA) estado.causa?.let { Aviso(it, "conexion-causa") }
     estado.ultimaVez?.let { FilaDato("Contestó", Fechas.hora(it)) }
+    estado.versionPos?.takeIf { it.isNotBlank() }?.let { FilaDato("Versión del POS", it) }
+    when {
+        estado.actualizaApp -> Aviso(Conexion.AVISO_ACTUALIZA_APP, "conexion-actualiza-app")
+        estado.posDesactualizado -> Aviso(Conexion.AVISO_ACTUALIZA_POS, "conexion-pos-desactualizado")
+    }
     // La red cifrada (auditoría 2, A6-12): cómo se habla con la caja principal y la huella de la llave que se guardó, para
     // compararla con la de Configuración › Cajas de la caja principal en la visita (decisión 2 del POS, c).
     val huella = HuellaLarga.de(alta.llaveDelServicio)
@@ -346,6 +351,9 @@ private fun PasoPin(p: PasoAlta.Pin, acciones: AccionesAlta) {
         "El POS en ${p.direccion}${if (p.version.isNotBlank()) " (versión ${p.version})" else ""}, por la red cifrada. Antes de tu PIN, " +
             "compara esta huella con la de la caja principal (Configuración › Cajas): tienen que ser iguales, letra por letra.",
     )
+    if (p.abierta.posDesactualizado) {
+        Aviso(Conexion.AVISO_ACTUALIZA_POS, "conexion-pos-desactualizado")
+    }
     Text(
         p.abierta.huella,
         style = MaterialTheme.typography.headlineSmall,
