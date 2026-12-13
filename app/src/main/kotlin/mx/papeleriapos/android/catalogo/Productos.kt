@@ -198,9 +198,9 @@ fun cantidadCorta(n: Double): String = if (n == Math.floor(n)) n.toLong().toStri
 class CatalogoDeProductos private constructor(
     val productos: List<Producto>,
     private val porCodigo: Map<String, List<String>>,
-    buscables: List<ProductoParaBuscar>,
-    marcas: Iterable<String>?,
-    sinonimos: Iterable<Sinonimo>?,
+    private val claves: Catalogo,
+    private val indice: IndiceDeBusqueda,
+    private val buscablesPorClave: Set<String>,
     private val elegidos: Map<String, String>,
     val variantes: Int,
 ) {
@@ -211,17 +211,40 @@ class CatalogoDeProductos private constructor(
             lista.map { p -> if (p.base == null) p else p.copy(escalasDelSuelto = escalas[p.base].orEmpty()) }
         },
         porCodigo = productosSinSuelto.associate { it.clave to listOf(it.clave) },
-        buscables = productosSinSuelto.map { ProductoParaBuscar(varianteId = it.clave, descripcion = it.nombre, codigo = it.clave, codigos = listOf(it.clave)) },
-        marcas = null,
-        sinonimos = null,
+        claves = Catalogo.deLineas(sequenceOf("codigo") + productosSinSuelto.asSequence().map { it.clave }),
+        indice = IndiceDeBusqueda.armar(
+            productosSinSuelto.map { ProductoParaBuscar(varianteId = it.clave, descripcion = it.nombre, codigo = it.clave, codigos = listOf(it.clave)) },
+            null,
+            null,
+        ),
+        buscablesPorClave = productosSinSuelto.map { it.clave }.toHashSet(),
         elegidos = emptyMap(),
         variantes = productosSinSuelto.count { it.base == null },
     )
 
     private val porClave = productos.associateBy { it.clave }
-    private val claves: Catalogo = Catalogo.deLineas(sequenceOf("codigo") + porCodigo.keys.asSequence())
-    private val indice = IndiceDeBusqueda.armar(buscables, marcas, sinonimos)
-    private val buscablesPorClave = buscables.map { it.varianteId }.toHashSet()
+
+    /**
+     * Devuelve una copia con las existencias actualizadas sin rearmar el índice de búsqueda ni los códigos
+     * (auditoría 2, A5-11).
+     */
+    fun conExistencias(existenciasPorVariante: Map<String, Double>): CatalogoDeProductos {
+        if (existenciasPorVariante.isEmpty() || productos.isEmpty()) return this
+        var actualizados: ArrayList<Producto>? = null
+        for (i in productos.indices) {
+            val p = productos[i]
+            val variante = p.base ?: p.clave
+            val nueva = existenciasPorVariante[variante]
+            if (p.existencia != null && nueva != null && p.existencia != nueva) {
+                if (actualizados == null) actualizados = ArrayList(productos.subList(0, i))
+                actualizados.add(p.copy(existencia = nueva))
+            } else {
+                actualizados?.add(p)
+            }
+        }
+        val lista = actualizados ?: return this
+        return CatalogoDeProductos(lista, porCodigo, claves, indice, buscablesPorClave, elegidos, variantes)
+    }
 
     /** Los que salen sin escribir nada: los rápidos y luego lo más vendido. */
     private val sinTexto: List<Producto> by lazy {
@@ -288,7 +311,15 @@ class CatalogoDeProductos private constructor(
             sinonimos: Iterable<Sinonimo>,
             elegidos: Map<String, String>,
             variantes: Int,
-        ) = CatalogoDeProductos(productos, porCodigo, buscables, marcas, sinonimos, elegidos, variantes)
+        ) = CatalogoDeProductos(
+            productos = productos,
+            porCodigo = porCodigo,
+            claves = Catalogo.deLineas(sequenceOf("codigo") + porCodigo.keys.asSequence()),
+            indice = IndiceDeBusqueda.armar(buscables, marcas, sinonimos),
+            buscablesPorClave = buscables.map { it.varianteId }.toHashSet(),
+            elegidos = elegidos,
+            variantes = variantes,
+        )
 
         private val COLUMNAS = listOf(
             "clave", "nombre", "departamento", "precio", "mayoreo_desde", "mayoreo_precio", "existencia", "unidad",

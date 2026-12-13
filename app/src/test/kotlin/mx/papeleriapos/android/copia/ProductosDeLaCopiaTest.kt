@@ -119,4 +119,13 @@ class ProductosDeLaCopiaTest {
         assertEquals(Fecha.de(2026, 11, 8), hoy(ms, mexico))
         assertEquals(Fecha.de(2026, 11, 9), hoy(ms, TimeZone.getTimeZone("UTC")))
     }
+
+    @Test
+    fun `A5-11 conExistencias actualiza existencias sin rearmar indice ni perder busquedas`() {
+        val actualizado = catalogo.conExistencias(mapOf(lapiz to 12.0))
+        assertEquals(12.0, actualizado.porClave(lapiz)!!.existencia!!, 0.0)
+        assertEquals(12.0, actualizado.porClave(caja)!!.existencia!!, 0.0)
+        assertEquals(listOf(lapiz), actualizado.buscar("lapiz hb").map { it.clave })
+        assertEquals(lapiz, actualizado.porLectura("7509990100200", Simbologia.EAN_13)!!.base)
+    }
 }

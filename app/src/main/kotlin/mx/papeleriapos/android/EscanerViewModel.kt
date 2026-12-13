@@ -130,12 +130,10 @@ class EscanerViewModel(
     }
 
     init {
-        // En cuanto se lee el ticket del disco y antes de tocarlo: si trae tal cual lo que salió en duda, sigue siendo ese
-        // ticket aunque luego se toque (IdsDeTicket.ligarAlAbrir). Así lo ya cobrado que no alcanzó a guardarse fuera del
-        // ticket sale al preguntar por su Id, y no se cobra otra vez.
-        viewModelScope.launch {
-            listas.esperarCarga()
-            idsDeTicket.ligarAlAbrir(Contenido.de(listas.venta.value))
+        // En cuanto se lee el ticket del disco (síncrono antes de exponerlo al escáner, revisión de #44, R2): si trae tal
+        // cual lo que salió en duda, sigue siendo ese ticket aunque luego se toque.
+        listas.alAbrirVenta { guardada ->
+            idsDeTicket.ligarAlAbrir(Contenido.de(guardada))
         }
     }
 
@@ -204,6 +202,7 @@ class EscanerViewModel(
                 // En la sucursal en que se cobró (la caja de este celular en ella), fuera del hilo principal.
                 conexion.estado.value.alta?.caja?.id?.let { caja -> viewModelScope.launch(Dispatchers.IO) { registroDeCobros.anotar(caja, venta) } }
             },
+            soloEfectivoDeLaTienda = { conexion.estado.value.soloEfectivo },
         )
     }
 

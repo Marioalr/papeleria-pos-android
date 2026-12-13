@@ -30,6 +30,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import mx.papeleriapos.android.Arranque
 import mx.papeleriapos.android.ContenidoEnDosCuadros
 import mx.papeleriapos.android.MainActivity
+import mx.papeleriapos.android.caja.Conexion
+import mx.papeleriapos.android.catalogo.FuenteDeProductos
 import mx.papeleriapos.android.tema.TemaEscaner
 
 /**
@@ -120,6 +122,7 @@ class EscaneoRapidoActivity : ComponentActivity() {
         compuerta.detenida = false
         // Volvía caducada (Android 10 o más): onStart no marcó la apertura porque no se sabía si la habría; ahora sí.
         if (detenida && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) alVolverAVerse()
+        refrescarPrecios()
     }
 
     override fun onRestart() {
@@ -136,6 +139,12 @@ class EscaneoRapidoActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (detenida && !isFinishing && !caducadaAlVolver.value) alVolverAVerse()
+        if (!isFinishing && !caducadaAlVolver.value) refrescarPrecios()
+    }
+
+    private fun refrescarPrecios() {
+        Conexion.del(applicationContext).alFrente(DUENO_CONEXION)
+        FuenteDeProductos.revisarElDia()
     }
 
     /** Otra apertura en caliente (docs/escaner.md, «Apertura»): la misma Activity vuelve a verse. */
@@ -154,6 +163,7 @@ class EscaneoRapidoActivity : ComponentActivity() {
         super.onStop()
         detenida = true
         vm.alDetenerse()
+        Conexion.del(applicationContext).alFondo(DUENO_CONEXION)
     }
 
     private fun bloqueado(): Boolean = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
@@ -234,6 +244,7 @@ class EscaneoRapidoActivity : ComponentActivity() {
 
     private companion object {
         const val REVISAR_BLOQUEO_MS = 10_000L
+        const val DUENO_CONEXION = "rapido"
     }
 }
 

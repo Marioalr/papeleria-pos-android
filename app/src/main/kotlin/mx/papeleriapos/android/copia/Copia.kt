@@ -61,6 +61,100 @@ data class Copia(
             (base != null && !base.equals(this.base, ignoreCase = true)) ||
             (formato != null && formato != this.formato)
 
+    /** Resultado de aplicar [CambiosDto] a una copia existente (auditoría 2, A5-11). */
+    sealed interface ResultadoCambios {
+        /** No cambió nada útil de la copia (ni productos, códigos, precios, existencias ni reglas). */
+        data class SinCambios(val copia: Copia) : ResultadoCambios
+        /** Solo cambiaron existencias (y versión de existencias / hora), sin cambios de catálogo ni búsqueda. */
+        data class SoloExistencias(val copia: Copia, val cambiadas: Map<String, Double>) : ResultadoCambios
+        /** Cambió el catálogo (productos, códigos, precios, promociones, marcas, sinónimos, etc.). */
+        data class Catalogo(val copia: Copia) : ResultadoCambios
+    }
+
+    /**
+     * Aplica [c] clasificando si hubo cambios reales, si solo cambiaron existencias (evita reescribir `copia.json` entero
+     * y rearmar todo el catálogo cada 30 s en hora pico, auditoría 2, A5-11) o si cambió el catálogo completo.
+     */
+    fun aplicarClasificado(c: CambiosDto, ahora: Long): ResultadoCambios {
+        require(c.paqueteCompleto == null) { "Con paqueteCompleto se baja la copia entera" }
+        val soloExistenciasPosibles = c.version == version &&
+            c.productos.isEmpty() &&
+            c.quitados.isEmpty() &&
+            c.codigos.isEmpty() &&
+            c.caja == null &&
+            (c.configuracion == null || c.configuracion.nombreTienda == nombreTienda) &&
+            c.marcas == null &&
+            c.sinonimos == null &&
+            c.vendidos == null &&
+            c.elegidos.isNullOrEmpty() &&
+            c.promociones == null &&
+            c.fotos.isNullOrEmpty() &&
+            c.fotosQuitadas.isNullOrEmpty() &&
+            (c.versionVendidos == null || c.versionVendidos == versionVendidos) &&
+            (c.versionElegidos == null || c.versionElegidos == versionElegidos) &&
+            (c.huellaPromociones == null || c.huellaPromociones == huellaPromociones)
+
+        if (soloExistenciasPosibles) {
+            val existencias = c.existencias.associate { it.varianteId.lowercase() to it.cantidad }
+            val cambiadas = LinkedHashMap<String, Double>()
+            var productosNuevos: ArrayList<ProductoVentaDto>? = null
+            if (existencias.isNotEmpty()) {
+                for (i in productos.indices) {
+                    val p = productos[i]
+                    val id = p.varianteId.lowercase()
+                    val cant = existencias[id]
+                    if (cant != null && p.llevaInventario && p.existencia != cant) {
+                        cambiadas[id] = cant
+                        if (productosNuevos == null) {
+                            productosNuevos = ArrayList(productos.subList(0, i))
+                        }
+                        productosNuevos.add(p.copy(existencia = cant))
+                    } else {
+                        productosNuevos?.add(p)
+                    }
+                }
+            }
+            if (cambiadas.isEmpty()) {
+                val actualizada = if (c.versionExistencias != versionExistencias) copy(versionExistencias = c.versionExistencias) else this
+                return ResultadoCambios.SinCambios(actualizada)
+            }
+            return ResultadoCambios.SoloExistencias(
+                copy(
+                    versionExistencias = c.versionExistencias,
+                    productos = productosNuevos ?: productos,
+                    guardadaEn = ahora,
+                ),
+                cambiadas,
+            )
+        }
+        return ResultadoCambios.Catalogo(aplicar(c, ahora))
+    }
+
+    /** True si [otra] solo difiere de esta copia en `existencia` de productos, `versionExistencias` y `guardadaEn`. */
+    fun soloCambianExistenciasEn(otra: Copia): Boolean =
+        this !== otra &&
+            version == otra.version &&
+            base == otra.base &&
+            formato == otra.formato &&
+            versionVendidos == otra.versionVendidos &&
+            versionElegidos == otra.versionElegidos &&
+            huellaPromociones == otra.huellaPromociones &&
+            caja == otra.caja &&
+            nombreTienda == otra.nombreTienda &&
+            productos.size == otra.productos.size &&
+            codigos === otra.codigos &&
+            marcas === otra.marcas &&
+            sinonimos === otra.sinonimos &&
+            vendidos === otra.vendidos &&
+            elegidos === otra.elegidos &&
+            promociones === otra.promociones &&
+            fotos === otra.fotos
+
+    /** Mapa `varianteId (minúsculas) -> existencia` de todos los productos que llevan inventario. */
+    fun existenciasPorVariante(): Map<String, Double> = buildMap(productos.size) {
+        for (p in productos) if (p.llevaInventario) p.existencia?.let { put(p.varianteId.lowercase(), it) }
+    }
+
     /**
      * Los cambios aplicados como lo hace la caja de Windows (`CopiaAlDia.Aplicar`): los productos que llegaron reemplazan
      * a los de su mismo id y los nuevos se agregan; los quitados se van con sus códigos; los códigos que llegaron son

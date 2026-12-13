@@ -2,6 +2,7 @@ package mx.papeleriapos.android.principal
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -45,5 +46,23 @@ class SinAccesoEnPrecioTest {
     fun `el renglon de ajustes dice que la caja le quito el acceso`() {
         val texto = textoConexion(EstadoConexion(aviso = Conexion.SIN_ACCESO, sinAcceso = true, leida = true), null, dePrueba = false)
         assertTrue(texto, texto.contains("quitó el acceso"))
+    }
+
+    @Test
+    fun `A5-09 el verificador de precios en la pantalla principal ensena Precios de las HH MM`() {
+        val hora = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 10, 14, 5, 0)
+        }.timeInMillis
+        compose.setContent {
+            TemaEscaner(oscuro = false) {
+                ContenidoPanel(
+                    ModoApp.VENTA, null, ListaLecturas(), ListaLecturas(),
+                    catalogo = null, acciones = AccionesPanel(), copiaDeLas = hora,
+                )
+            }
+        }
+        compose.onNodeWithTag("precio-hora-copia", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("precio-hora-copia", useUnmergedTree = true)
+            .assertTextEquals("Precios de las 14:05")
     }
 }

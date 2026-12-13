@@ -39,6 +39,7 @@ data class EstadoServicioDto(
     val formatoCopia: Int? = null,
     val tiendaNueva: Boolean = false,
     val unaSolaCaja: Boolean = false,
+    val pilotoEleventa: Boolean = false,
 )
 
 @Serializable

@@ -115,6 +115,8 @@ data class EstadoCobro(
     val imprimiendo: Boolean = false,
     /** Por qué no se pudo pedir el ticket después (sin red, la venta ya no está…). */
     val errorDeImpresion: String? = null,
+    /** En el piloto con eleventa, la tienda solo cobra en efectivo (auditoría 2, A5-06): oculta tarjeta y transferencia. */
+    val soloEfectivo: Boolean = false,
 ) {
     /** Si el ticket puede salir en la caja del cobro y por dónde; null si el POS no lo dice (uno anterior al paso 11). */
     val impresionPosible: ImpresionPosibleDto? get() = cajaDelCobro?.impresion
@@ -185,6 +187,8 @@ class Cobrador(
      * él (no se cobra otra vez).
      */
     private val ticketEnDisco: suspend () -> Boolean = { true },
+    /** En el piloto con eleventa, solo se cobra en efectivo (auditoría 2, A5-06). */
+    private val soloEfectivoDeLaTienda: () -> Boolean = { false },
 ) {
     private val _estado = MutableStateFlow(EstadoCobro(imprimir = imprimirDeFabrica()))
     val estado: StateFlow<EstadoCobro> = _estado.asStateFlow()
@@ -220,15 +224,17 @@ class Cobrador(
         // el de lo que quedó en duda. Uno escaneado otra vez es otro ticket: se pregunta por el anterior y se dice.
         idDeLaHoja = ids.delTicket(contenido)
         val antes = _estado.value
+        val soloEfectivo = soloEfectivoDeLaTienda()
         _estado.value = EstadoCobro(
             totalLocal = totalDe(ticket, catalogo) + impresiones.totalCentavos,
             articulos = ticket.total,
             trabajos = impresiones.lista.size,
-            // Lo elegido se conserva al volver a intentar: no se le pregunta otra vez cómo paga.
-            forma = antes.forma.takeIf { antes.cobrada == null } ?: FormaDePago.EFECTIVO,
+            // Lo elegido se conserva al volver a intentar: no se le pregunta otra vez cómo paga. En piloto solo efectivo.
+            forma = if (soloEfectivo) FormaDePago.EFECTIVO else (antes.forma.takeIf { antes.cobrada == null } ?: FormaDePago.EFECTIVO),
             elegida = antes.elegida ?: ultima(),
             // Otro ticket: como diga Ajustes. El mismo, al volver a intentar: como se dejó.
             imprimir = if (antes.cobrada == null && antes.error != null) antes.imprimir else imprimirDeFabrica(),
+            soloEfectivo = soloEfectivo,
         )
         trabajo = alcance.launch {
             try {
@@ -277,10 +283,10 @@ class Cobrador(
         if (ids.enDudaEnOtraSucursal(contenido)) notas += EN_DUDA_EN_OTRA_SUCURSAL
         var sinGuardar = false
         for ((id, salidas) in ids.porPreguntar()) {
-            // Ya se cobró en este proceso y salió del ticket; solo falta que el ticket quede en el disco para cerrarlo.
+            // Ya se cobró en este proceso y salió del ticket; solo falta que el ticket y el cierre queden en el disco.
             if (ids.yaQuitado(id)) {
                 withContext(NonCancellable) {
-                    if (ticketEnDisco()) ids.cerrar(id) else sinGuardar = true
+                    if (!ticketEnDisco() || !ids.cerrar(id)) sinGuardar = true
                 }
                 continue
             }
@@ -307,7 +313,9 @@ class Cobrador(
                     // Primero el ticket sin lo cobrado en el disco, y después se cierra el Id (sin cortarse a la mitad si la hoja
                     // se vuelve a abrir). Si no quedó en el disco, el Id sigue en duda ahí; en este proceso ya salió.
                     val quedo = withContext(NonCancellable) {
-                        ticketEnDisco().also { if (it) ids.cerrar(id) else ids.sinTicketEnDisco(id) }
+                        val guardado = ticketEnDisco() && ids.cerrar(id)
+                        if (!guardado) ids.sinTicketEnDisco(id)
+                        guardado
                     }
                     if (esteTicket) {
                         if (!quedo) _estado.update { it.copy(ticketSinGuardar = true) }
@@ -332,7 +340,10 @@ class Cobrador(
         return false
     }
 
-    fun elegirForma(forma: FormaDePago) = _estado.update { if (it.cobrando) it else it.copy(forma = forma, error = it.error.takeIf { _ -> it.cotizacion == null }) }
+    fun elegirForma(forma: FormaDePago) = _estado.update {
+        if (it.cobrando || (it.soloEfectivo && forma != FormaDePago.EFECTIVO)) it
+        else it.copy(forma = forma, error = it.error.takeIf { _ -> it.cotizacion == null })
+    }
 
     /** Lo que entregó el cliente en efectivo; null: exacto. */
     fun recibir(centavos: Long?) = _estado.update { if (it.cobrando) it else it.copy(recibidoCentavos = centavos?.takeIf { c -> c > 0 }) }
@@ -396,9 +407,8 @@ class Cobrador(
                 // se vuelve a abrir). Si no quedó en el disco, el Id sigue en duda ahí (en este proceso ya salió) y
                 // «Cobrado» lo dice.
                 withContext(NonCancellable) {
-                    if (ticketEnDisco()) {
-                        ids.cerrar(solicitud.id)
-                    } else {
+                    val quedo = ticketEnDisco() && ids.cerrar(solicitud.id)
+                    if (!quedo) {
                         ids.sinTicketEnDisco(solicitud.id)
                         _estado.update { it.copy(ticketSinGuardar = true) }
                     }

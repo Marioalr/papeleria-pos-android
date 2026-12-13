@@ -10,9 +10,11 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import mx.papeleriapos.android.ajustes.PreferenciasEscaner
 import mx.papeleriapos.android.catalogo.CatalogoDeProductos
@@ -57,9 +59,26 @@ class EscaneoRapidoViewModel(
     fabrica: (Context, ConfigEscaner) -> ControladorEscaner,
     /** Los productos (los de la copia del catálogo); las pruebas los dan cuando quieren (para ver lo que se enseña mientras cargan). */
     leerProductos: suspend () -> CatalogoDeProductos = { FuenteDeProductos.listo(app) },
+    /** Flujo vivo de la fuente para refrescar al llegar una copia nueva; null en pruebas que pasan su propio [leerProductos]. */
+    private val catalogoEnVivo: Flow<CatalogoDeProductos?>? = null,
+    /** Hora de la copia activa, para enseñar «Precios de las HH:MM» (auditoría 2, A5-09). */
+    copiaDeLasFuente: StateFlow<Long?>? = null,
 ) : AndroidViewModel(app) {
     /** El que usa la app; las pruebas pasan un controlador de muestra. */
-    constructor(app: Application) : this(app, ::crearControlador)
+    constructor(app: Application) : this(
+        app,
+        ::crearControlador,
+        { FuenteDeProductos.listo(app) },
+        FuenteDeProductos.catalogo,
+        FuenteDeProductos.copiaDeLas,
+    )
+
+    /** Sobrecarga de 3 parámetros para compatibilidad con las pruebas existentes. */
+    constructor(
+        app: Application,
+        fabrica: (Context, ConfigEscaner) -> ControladorEscaner,
+        leerProductos: suspend () -> CatalogoDeProductos,
+    ) : this(app, fabrica, leerProductos, null, null)
 
     // El archivo de los ajustes ya lo empezó a leer la Application en otro hilo: aquí no se espera al disco.
     private val prefs = app.getSharedPreferences(PreferenciasEscaner.ARCHIVO, Context.MODE_PRIVATE)
@@ -81,6 +100,9 @@ class EscaneoRapidoViewModel(
     /** null mientras cargan: entonces lo leído sale con su código, sin decir todavía «No está». */
     val catalogo: StateFlow<CatalogoDeProductos?> = _catalogo.asStateFlow()
 
+    val copiaDeLas: StateFlow<Long?> = copiaDeLasFuente ?: MutableStateFlow<Long?>(null).asStateFlow()
+    private var observandoCatalogo = false
+
     /** Minutos sin escanear para cerrarse sola (0 = nunca, salvo con el celular bloqueado). */
     val minutosParaCerrar: Int = minutosParaCerrar(prefs)
 
@@ -88,6 +110,13 @@ class EscaneoRapidoViewModel(
     @Volatile private var ultimaActividad = SystemClock.elapsedRealtime()
 
     init {
+        if (catalogoEnVivo != null) {
+            // Arranca en IO para enseñar «Precios de las HH:MM» y recibir copias nuevas sin tocar el hilo principal al abrir.
+            viewModelScope.launch(Dispatchers.IO) {
+                FuenteDeProductos.iniciar(app)
+                observarCatalogoEnVivo()
+            }
+        }
         viewModelScope.launch {
             controlador.eventos.collect { e ->
                 val codigo = e.aceptada.codigo
@@ -102,8 +131,21 @@ class EscaneoRapidoViewModel(
         }
     }
 
-    private suspend fun cargarProductos(): CatalogoDeProductos =
-        _catalogo.value ?: productos.await().also { _catalogo.value = it }
+    private fun observarCatalogoEnVivo() {
+        val fuente = catalogoEnVivo ?: return
+        synchronized(this) {
+            if (observandoCatalogo) return
+            observandoCatalogo = true
+        }
+        viewModelScope.launch {
+            fuente.filterNotNull().collect { _catalogo.value = it }
+        }
+    }
+
+    private suspend fun cargarProductos(): CatalogoDeProductos {
+        observarCatalogoEnVivo()
+        return _catalogo.value ?: productos.await().also { _catalogo.value = it }
+    }
 
     /**
      * Lo que «Abrir la app» le pasa a la app ([mx.papeleriapos.android.MainActivity.EXTRA_PRODUCTO]): la clave del producto

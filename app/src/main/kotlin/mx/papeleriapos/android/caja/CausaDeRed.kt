@@ -136,12 +136,19 @@ object Diagnostico {
             ": revisa la IP de la caja principal o que los dos estén en el mismo Wi-Fi."
     }
 
+    /** Con alta ya hecha, el latido no alcanza esa IP: el celular cambió de Wi-Fi, no es culpa de la IP guardada. */
+    private fun otraSubredEnLatido(ip: String, red: EstadoDeRed?): String {
+        val del = red?.local?.firstOrNull()?.ip
+        return "El celular cambió de red Wi-Fi" + (if (del != null) " (está en $del)" else "") +
+            " y no alcanza la caja principal ($ip): conéctalo al Wi-Fi de la tienda" + Donde.LATIDO.siguiente
+    }
+
     /** Lo que se dice de cada causa, una por renglón. */
     fun textos(causas: List<CausaDeRed>, donde: Donde, ip: String? = null, red: EstadoDeRed? = null): List<String> = causas.map {
         when (it) {
             CausaDeRed.SIN_WIFI -> sinWifi(donde)
             CausaDeRed.VPN -> vpn(donde)
-            CausaDeRed.OTRA_SUBRED -> otraSubred(ip.orEmpty(), red)
+            CausaDeRed.OTRA_SUBRED -> if (donde == Donde.LATIDO) otraSubredEnLatido(ip.orEmpty(), red) else otraSubred(ip.orEmpty(), red)
         }
     }
 
@@ -163,6 +170,27 @@ object Diagnostico {
         } else {
             (listOf(base) + textos(causas, Donde.IP, direccion.ip, red)).joinToString("\n")
         }
+    }
+
+    /**
+     * Al elegir una caja encontrada por UDP o escribir su IP y no contestar el servicio (auditoría 2, A5-O05):
+     * si la máquina sí respondió TCP rechazando el puerto (`ConnectException`) o la dirección vino de UDP ([deBusqueda]),
+     * no se culpa a la IP sino al servicio de Papelería POS.
+     */
+    fun alElegir(direccion: Direccion, red: EstadoDeRed?, falla: Throwable? = null, deBusqueda: Boolean = false): String {
+        if (falla is java.net.ConnectException) {
+            return "El servicio de Papelería POS no contestó en $direccion: revisa que Papelería POS esté abierto en la caja principal y vuelve a intentar."
+        }
+        if (deBusqueda) {
+            val causas = causas(red, direccion.ip).filterNot { it == CausaDeRed.OTRA_SUBRED }
+            val base = "No contesta el servicio de Papelería POS en $direccion."
+            return if (causas.isEmpty()) {
+                "$base ¿Sigue abierto Papelería POS en la caja principal?"
+            } else {
+                (listOf(base) + textos(causas, Donde.IP, direccion.ip, red)).joinToString("\n")
+            }
+        }
+        return alUsarIp(direccion, red)
     }
 
     /** Con alta, cuando el latido no contesta: la causa, o null si no se ve ninguna (basta «Sin conexión»). */

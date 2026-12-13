@@ -44,6 +44,7 @@ class ConexionTest {
     /** Lo que contesta la caja principal de mentira; las pruebas lo cambian. */
     private var versionDatos = 41L
     private var versionExistencias = 7L
+    private var pilotoEleventa = false
     private var cambios = """{"paqueteCompleto":null,"version":42,"versionExistencias":7,"ultimoFolio":0,"productos":[],"quitados":[],"codigos":[],"existencias":[],"marcas":["SOLO-UNA"]}"""
     private var llaveValida = true
     private val pedidos = ArrayList<String>()
@@ -77,7 +78,7 @@ class ConexionTest {
             }
             return when {
                 ruta.startsWith("/api/estado") -> MockResponse().setBody(
-                    """{"servicio":"Papelería POS","version":"1.0","sucursales":["Matriz"],"versionDatos":$versionDatos,"versionExistencias":$versionExistencias,"base":"0190c5a2-0000-7000-8000-00000000ba5e","formatoCopia":5}""",
+                    """{"servicio":"Papelería POS","version":"1.0","sucursales":["Matriz"],"versionDatos":$versionDatos,"versionExistencias":$versionExistencias,"base":"0190c5a2-0000-7000-8000-00000000ba5e","formatoCopia":5,"pilotoEleventa":$pilotoEleventa}""",
                 )
                 ruta == "/api/alta/opciones" -> MockResponse().setBody("""[{"id":"s1","nombre":"Matriz","cajas":[{"id":"c1","nombre":"Caja 1","serie":"A","equipo":"PC"}]}]""")
                 ruta == "/api/alta?tipo=celular" -> MockResponse().setBody(
@@ -448,5 +449,103 @@ class ConexionTest {
         val sinRed = runCatching { espera { conexion.mandar(solicitud) } }.exceptionOrNull() as NoSeMando
         assertTrue(sinRed.sinRed)
         assertTrue(sinRed.message, sinRed.message!!.contains("VPN"))
+    }
+
+    @Test
+    fun `A5-06 pilotoEleventa del estado activa soloEfectivo en EstadoConexion`() {
+        pilotoEleventa = true
+        darDeAlta()
+        assertTrue(conexion.estado.value.soloEfectivo)
+        pilotoEleventa = false
+        espera { conexion.latir() }
+        assertFalse(conexion.estado.value.soloEfectivo)
+    }
+
+    @Test
+    fun `A5-11 solo existencias guarda delta sin reescribir copia completa ni nada cuando no hay cambios`() {
+        darDeAlta()
+        val copiaArchivo = File(carpeta, "${cajaId.lowercase()}/copia.json")
+        assertTrue(copiaArchivo.isFile)
+        val modificadaEn = copiaArchivo.lastModified()
+        val bytesAntes = copiaArchivo.readBytes()
+
+        // Latido con versión de existencias nueva y un cambio de existencia real: guarda existencias.json sin tocar copia.json.
+        versionExistencias = 8L
+        val lapizId = conexion.copia.value!!.productos.first { it.descripcion == "Lápiz HB No. 2" }.varianteId
+        cambios = """{"paqueteCompleto":null,"version":41,"versionExistencias":8,"ultimoFolio":0,"productos":[],"quitados":[],"codigos":[],"existencias":[{"varianteId":"$lapizId","cantidad":42.0}]}"""
+        espera { conexion.latir() }
+
+        val deltaArchivo = File(carpeta, "${cajaId.lowercase()}/existencias.json")
+        assertTrue("Se escribió el delta existencias.json", deltaArchivo.isFile)
+        assertEquals("copia.json no se reescribió", modificadaEn, copiaArchivo.lastModified())
+        assertTrue("copia.json sigue idéntico", bytesAntes.contentEquals(copiaArchivo.readBytes()))
+        val releida = almacenCopia.leer(cajaId)!!
+        assertEquals(42.0, releida.productos.first { it.varianteId == lapizId }.existencia!!, 0.0)
+
+        // Sin cambios reales: tampoco toca existencias.json ni copia.json.
+        val deltaMod = deltaArchivo.lastModified()
+        versionExistencias = 9L
+        cambios = """{"paqueteCompleto":null,"version":41,"versionExistencias":9,"ultimoFolio":0,"productos":[],"quitados":[],"codigos":[],"existencias":[]}"""
+        espera { conexion.latir() }
+        assertEquals(deltaMod, deltaArchivo.lastModified())
+        assertEquals(modificadaEn, copiaArchivo.lastModified())
+    }
+
+    @Test
+    fun `A5-10 y A5-09 cambio de red y segundo dueno en alFrente despiertan latido inmediato sin esperar 30 s`() {
+        darDeAlta()
+        var avisarRed: (() -> Unit)? = null
+        var desuscrito = false
+        val vigilante = VigilanteDeRed { cb ->
+            avisarRed = cb
+            { desuscrito = true }
+        }
+        val conVigilante = Conexion(
+            almacenAlta,
+            almacenCopia,
+            ClienteCaja(msRespuesta = 2_000),
+            equipo = "Prueba",
+            descubrir = { encontradas },
+            reloj = { 2_000L },
+            cronometro = { 0L },
+            hilo = Dispatchers.Unconfined,
+            msEntreLatidos = 60_000L,
+            leerRed = { red },
+            vigilanteDeRed = vigilante,
+        )
+        fun cuantos(prefijo: String) = synchronized(pedidos) { pedidos.count { it.startsWith(prefijo) } }
+        fun esperarHasta(condicion: () -> Boolean) = espera {
+            while (!condicion()) kotlinx.coroutines.delay(10)
+        }
+
+        pedidos.clear()
+        conVigilante.alFrente("app")
+        assertNotNull(avisarRed)
+        esperarHasta { cuantos("/api/estado") >= 1 }
+        val pedidosIniciales = cuantos("/api/estado")
+
+        // A5-09: abre el verificador rápido mientras la app ya está al frente -> despierta latido inmediato.
+        conVigilante.alFrente("rapido")
+        esperarHasta { cuantos("/api/estado") > pedidosIniciales }
+        val trasRapido = cuantos("/api/estado")
+
+        // A5-09: al cerrar el verificador rápido, "app" sigue al frente y no se desuscribe todavía.
+        conVigilante.alFondo("rapido")
+        assertFalse(desuscrito)
+
+        // A5-10: cambia la red -> marca sinComprobar (pide identidad) y late de inmediato sin esperar 60 s.
+        val identidadesAntes = cuantos("/api/identidad")
+        avisarRed!!.invoke()
+        esperarHasta { cuantos("/api/identidad") > identidadesAntes && cuantos("/api/estado") > trasRapido }
+
+        conVigilante.alFondo("app")
+        assertTrue(desuscrito)
+    }
+
+    @Test
+    fun `A5-O05 nombrePropuesto evita repetir el nombre de una caja existente`() {
+        val cajas = listOf(CajaAltaDto("c1", "Celular de Luis", "CEL"), CajaAltaDto("c2", "Celular de Luis 2", "CEA"))
+        assertEquals("Celular de Luis 3", Conexion.nombrePropuesto("luis", cajas))
+        assertEquals("Celular de Ana", Conexion.nombrePropuesto("ana", cajas))
     }
 }

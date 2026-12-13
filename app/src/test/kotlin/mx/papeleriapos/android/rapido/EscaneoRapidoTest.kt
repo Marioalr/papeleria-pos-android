@@ -322,6 +322,35 @@ class EscaneoRapidoTest {
         seAnuncianLasTres(vm)
     }
 
+    @Test
+    fun `A5-09 ensena Precios de las HH MM y refresca si la fuente emite otro catalogo`() {
+        val primero = CatalogoDeProductos(listOf(Producto(CUADERNO, "Cuaderno de prueba", "Escolar", listOf(Escala(1, 4600)), 8.0)))
+        val segundo = CatalogoDeProductos(listOf(Producto(CUADERNO, "Cuaderno de prueba", "Escolar", listOf(Escala(1, 5200)), 8.0)))
+        val flujoCatalogo = kotlinx.coroutines.flow.MutableStateFlow<CatalogoDeProductos?>(primero)
+        val hora = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 10, 9, 12, 0)
+        }.timeInMillis
+        val flujoHora = kotlinx.coroutines.flow.MutableStateFlow<Long?>(hora)
+        val vm = EscaneoRapidoViewModel(
+            app,
+            { _, c -> ControladorDeMuestra(config = c) },
+            leerProductos = { primero },
+            catalogoEnVivo = flujoCatalogo,
+            copiaDeLasFuente = flujoHora,
+        )
+        mostrar(vm)
+        compose.onNodeWithTag("rapido-hora-copia").assertTextEquals("Precios de las 9:12")
+
+        leer(vm, CUADERNO)
+        esperarProductos(vm)
+        compose.onNodeWithTag("rapido-precio").assertTextEquals("\$46.00")
+
+        // Llega una copia más reciente: se actualiza al vuelo sin reabrir.
+        flujoCatalogo.value = segundo
+        hasta { vm.catalogo.value === segundo }
+        compose.onNodeWithTag("rapido-precio").assertTextEquals("\$52.00")
+    }
+
     private companion object {
         const val CUADERNO = "7509990100019"
         const val GOMA = "7509990100033"

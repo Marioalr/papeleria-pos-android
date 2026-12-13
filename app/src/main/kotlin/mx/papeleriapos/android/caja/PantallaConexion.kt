@@ -195,7 +195,7 @@ private fun Conectada(alta: Alta, estado: EstadoConexion) {
     Nota("La app le avisa cada 30 segundos mientras está abierta; nunca en segundo plano. Sin red, Precio y Buscar siguen con la copia.")
 
     TituloSeccion("Este celular")
-    FilaDato("Caja", "${alta.caja.nombre} (serie ${alta.caja.serie})")
+    FilaDato("Caja", cajaConSerie(alta.caja.nombre, alta.caja.serie))
     if (alta.caja.sucursal.isNotBlank()) FilaDato("Sucursal", alta.caja.sucursal)
     FilaDato("Equipo", alta.equipo)
     if (alta.altaEn > 0) FilaDato("Dado de alta", Fechas.fechaYHora(alta.altaEn))
@@ -242,8 +242,8 @@ private fun Sucursales(estado: EstadoConexion, acciones: AccionesAlta) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(e.sucursal.ifBlank { "Sucursal" }, style = MaterialTheme.typography.bodyLarge)
-                Text("${e.caja} (serie ${e.serie}) · ${e.direccion}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(etiquetaEnlace(e, estado.enlaces), style = MaterialTheme.typography.bodyLarge)
+                Text("${cajaConSerie(e.caja, e.serie)} · ${e.direccion}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (enUso) {
                 Text("En uso", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
@@ -398,7 +398,7 @@ private fun PasoDatos(p: PasoAlta.Datos, acciones: AccionesAlta) {
     }
     val cajas = p.sucursal?.cajas.orEmpty()
     if (cajas.isNotEmpty()) {
-        Nota("Las cajas que ya hay: " + cajas.joinToString(", ") { "${it.nombre} (serie ${it.serie})" } + ". El celular será una caja nueva; no toca a ninguna.")
+        Nota("Las cajas que ya hay: " + cajas.joinToString(", ") { cajaConSerie(it.nombre, it.serie) } + ". El celular será una caja nueva; no toca a ninguna.")
     }
     OutlinedTextField(
         value = p.nombre,
@@ -441,5 +441,19 @@ private fun Aviso(texto: String, etiqueta: String = "conexion-aviso") {
 @Composable
 private fun Nota(texto: String) {
     Text(texto, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
+}
+
+/** Evita «(serie )» cuando la serie viene vacía (auditoría 2, A5-O05). */
+internal fun cajaConSerie(nombre: String, serie: String): String =
+    if (serie.isBlank()) nombre else "$nombre (serie $serie)"
+
+/** Distingue dos enlaces con el mismo nombre de sucursal o caja (auditoría 2, A5-O05). */
+internal fun etiquetaEnlace(enlace: Enlace, enlaces: List<Enlace>): String {
+    val base = enlace.sucursal.ifBlank { "Sucursal" }
+    val iguales = enlaces.filter { it.sucursal.ifBlank { "Sucursal" }.equals(base, ignoreCase = true) }
+    if (iguales.size <= 1) return base
+    val caja = cajaConSerie(enlace.caja.ifBlank { "Caja" }, enlace.serie)
+    val mismaCaja = iguales.count { cajaConSerie(it.caja.ifBlank { "Caja" }, it.serie).equals(caja, ignoreCase = true) } > 1
+    return if (mismaCaja) "$base · $caja · ${enlace.direccion}" else "$base · $caja"
 }
 

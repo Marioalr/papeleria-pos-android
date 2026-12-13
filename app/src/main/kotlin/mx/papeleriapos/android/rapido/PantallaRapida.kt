@@ -55,6 +55,7 @@ import mx.papeleriapos.android.catalogo.pesos
 import mx.papeleriapos.android.catalogo.porPieza
 import mx.papeleriapos.android.principal.LETRA_GRANDE
 import mx.papeleriapos.android.tema.LocalColoresEstado
+import mx.papeleriapos.android.ui.Fechas
 import mx.papeleriapos.escaner.ui.PantallaEscaner
 
 /** El escáner a pantalla completa con lo último leído abajo y la salida a la app completa. */
@@ -62,8 +63,9 @@ import mx.papeleriapos.escaner.ui.PantallaEscaner
 internal fun PantallaRapida(vm: EscaneoRapidoViewModel, alAbrirApp: () -> Unit, alCerrar: () -> Unit) {
     val leido by vm.leido.collectAsStateWithLifecycle()
     val catalogo by vm.catalogo.collectAsStateWithLifecycle()
+    val copiaDeLas by vm.copiaDeLas.collectAsStateWithLifecycle()
     PantallaEscaner(vm.controlador, Modifier.fillMaxSize()) {
-        PanelRapido(leido, catalogo, alAbrirApp, alCerrar)
+        PanelRapido(leido, catalogo, copiaDeLas, alAbrirApp, alCerrar)
     }
 }
 
@@ -82,6 +84,7 @@ internal fun PantallaRapida(vm: EscaneoRapidoViewModel, alAbrirApp: () -> Unit, 
 private fun BoxScope.PanelRapido(
     leido: LecturaRapida?,
     catalogo: CatalogoDeProductos?,
+    copiaDeLas: Long?,
     alAbrirApp: () -> Unit,
     alCerrar: () -> Unit,
 ) {
@@ -118,6 +121,14 @@ private fun BoxScope.PanelRapido(
                             producto != null -> ProductoRapido(producto, grande)
                             leido != null -> CodigoRapido(leido.codigo, noEsta = catalogo != null)
                             else -> Text("Apunta al código para ver su precio", style = MaterialTheme.typography.bodyLarge)
+                        }
+                        if (copiaDeLas != null) {
+                            Text(
+                                "Precios de las ${Fechas.hora(copiaDeLas)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("rapido-hora-copia"),
+                            )
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

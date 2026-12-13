@@ -37,7 +37,7 @@ object LlaveFijada {
      * conectar (TCP, [ClienteCaja.MS_CONEXION]): una caja principal apagada se nota en lo que tarda conectar, como antes, y un
      * saludo lento no se confunde con «sin conexión».
      */
-    const val MS_SALUDO = 15_000L
+    const val MS_SALUDO = 5_000L
 
     /** La llave pública de un certificado como la guarda el celular: SubjectPublicKeyInfo en base64 (con «=»). null si no se lee. */
     fun llaveDe(certificado: Certificate?): String? = try {

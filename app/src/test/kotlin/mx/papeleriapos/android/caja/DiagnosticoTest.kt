@@ -131,4 +131,18 @@ class DiagnosticoTest {
         assertFalse("CGNAT no es red local", EstadoDeRed.esPrivadaDeRedLocal("100.64.1.1"))
         assertFalse(EstadoDeRed.esPrivadaDeRedLocal("172.32.0.1"))
     }
+
+    @Test
+    fun `A5-O05 si el servicio no contesta tras ConnectException o desde busqueda no culpa a la IP`() {
+        val red = EstadoDeRed(listOf(lo, wifi))
+        val direccion = Direccion("192.168.0.67")
+        val rechazado = Diagnostico.alElegir(direccion, red, java.net.ConnectException("Connection refused"))
+        assertTrue(rechazado, rechazado.contains("Papelería POS") && !rechazado.contains("revisa la IP"))
+
+        val deUdp = Diagnostico.alElegir(direccion, red, java.net.SocketTimeoutException("timeout"), deBusqueda = true)
+        assertTrue(deUdp, deUdp.contains("Papelería POS") && !deUdp.contains("revisa la IP"))
+
+        val latido = Diagnostico.alLatir(direccion, red)!!
+        assertTrue(latido, latido.contains("cambió de red Wi-Fi") && !latido.contains("revisa la IP"))
+    }
 }

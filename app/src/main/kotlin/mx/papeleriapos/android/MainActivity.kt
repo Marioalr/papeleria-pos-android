@@ -120,7 +120,7 @@ class MainActivity : ComponentActivity() {
         val conexion = Conexion.del(applicationContext)
         // Bloqueada desde ya si hay alta, sin esperar a que se lea la copia (pueden ser segundos).
         Entrada.bloquearAlAbrir(this, conAlta = AlmacenAlta.hayAlta(applicationContext))
-        conexion.alFrente()
+        conexion.alFrente(DUENO_CONEXION)
         // Las promociones dependen del día: si la app quedó viva de ayer, los productos se arman otra vez.
         FuenteDeProductos.revisarElDia()
         lifecycleScope.launch {
@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         detenida = true
         vm.alDetenerse()
-        Conexion.del(applicationContext).alFondo()
+        Conexion.del(applicationContext).alFondo(DUENO_CONEXION)
         Entrada.alFondo()
     }
 
@@ -202,6 +202,7 @@ class MainActivity : ComponentActivity() {
         private const val ALTO_PESTANAS_DP = 80
 
         private const val CLAVE_ESCANER_VISIBLE = "escaner_visible"
+        private const val DUENO_CONEXION = "app"
     }
 }
 

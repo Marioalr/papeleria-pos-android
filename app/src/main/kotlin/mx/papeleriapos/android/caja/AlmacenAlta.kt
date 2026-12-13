@@ -80,7 +80,13 @@ class AlmacenAlta(private val prefs: SharedPreferences, private val cifrador: Ci
 
     private fun leerEnlace(id: String): Alta? {
         val cifrada = prefs.getString(LLAVE + "." + id, null) ?: return null
-        val llave = cifrador.descifrar(cifrada)
+        val llave = try {
+            cifrador.descifrar(cifrada)
+        } catch (e: FallaPasajeraKeystore) {
+            // Falla pasajera del Keystore (auditoría 2, A5-07): el alta se queda guardada en disco para el siguiente intento.
+            Conexion.registrar("No se pudo leer la llave del alta por falla pasajera del Keystore: ${e.message}")
+            return null
+        }
         if (llave.isNullOrEmpty()) {
             quitar(id, aviso = leerAviso())
             return null
@@ -88,7 +94,12 @@ class AlmacenAlta(private val prefs: SharedPreferences, private val cifrador: Ci
         fun texto(campo: String) = prefs.getString("$campo.$id", null)
         val ip = texto(IP) ?: return null
         val red = texto(RED)?.let { cifrado ->
-            val claro = cifrador.descifrar(cifrado)
+            val claro = try {
+                cifrador.descifrar(cifrado)
+            } catch (e: FallaPasajeraKeystore) {
+                Conexion.registrar("No se pudo leer la configuración cifrada por falla pasajera del Keystore: ${e.message}")
+                return null
+            }
             val leida = claro?.let { runCatching { JsonDelPos.decodeFromString(RedGuardada.serializer(), it) }.getOrNull() }
             if (leida == null) {
                 // Sin poder leerla no se sabe con qué llave fijar TLS ni si ya habló cifrado: como la llave, el alta se quita.
@@ -97,6 +108,12 @@ class AlmacenAlta(private val prefs: SharedPreferences, private val cifrador: Ci
             }
             leida
         } ?: RedGuardada(llaveDelServicio = texto(LLAVE_SERVICIO))
+        val porEstrenar = try {
+            texto(LLAVE_POR_ESTRENAR)?.let(cifrador::descifrar)?.ifEmpty { null }
+        } catch (e: FallaPasajeraKeystore) {
+            Conexion.registrar("No se pudo leer la llave por estrenar por falla pasajera del Keystore: ${e.message}")
+            return null
+        }
         return Alta(
             direccion = Direccion(ip, prefs.getInt("$PUERTO.$id", RedLocal.PUERTO_HTTP)),
             caja = CajaDto(
@@ -115,7 +132,7 @@ class AlmacenAlta(private val prefs: SharedPreferences, private val cifrador: Ci
             puertoCifrado = red.puertoCifrado,
             llaveNueva = red.llaveNueva,
             yaHabloTls = red.yaHabloTls,
-            llavePorEstrenar = texto(LLAVE_POR_ESTRENAR)?.let(cifrador::descifrar)?.ifEmpty { null },
+            llavePorEstrenar = porEstrenar,
         )
     }
 

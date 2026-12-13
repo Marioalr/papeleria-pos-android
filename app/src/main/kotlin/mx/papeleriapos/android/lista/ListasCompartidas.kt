@@ -44,8 +44,29 @@ class ListasCompartidas internal constructor(
 
     private val carga = CompletableDeferred<Unit>().apply { if (almacen == null) complete(Unit) }
 
+    @Volatile private var ventaLeidaDelDisco: ListaLecturas? = null
+    private val candadoAlAbrir = Any()
+    private var alLeerVenta: ((ListaLecturas) -> Unit)? = null
+
     /** Espera a que se junte lo guardado en disco con lo de este proceso ([cargadas]). */
     suspend fun esperarCarga() = carga.await()
+
+    /**
+     * Corre [accion] con la lista de venta leída del disco, síncrono antes de mezclarla con las lecturas nuevas del arranque
+     * (revisión de #44, R2): así no queda ninguna ventana entre `flujo.update` y `ligarAlAbrir`.
+     */
+    fun alAbrirVenta(accion: (ListaLecturas) -> Unit) {
+        if (almacen == null) {
+            accion(venta.value)
+            return
+        }
+        val ya = synchronized(candadoAlAbrir) {
+            val v = ventaLeidaDelDisco
+            if (v == null) alLeerVenta = accion
+            v
+        }
+        if (ya != null) accion(ya)
+    }
 
     fun de(modo: Modo): MutableStateFlow<ListaLecturas> = if (modo == Modo.VENTA) venta else conteo
 
@@ -66,6 +87,13 @@ class ListasCompartidas internal constructor(
             for ((i, modo) in Modo.entries.withIndex()) {
                 val flujo = de(modo)
                 val guardada = a.leer(modo)
+                if (modo == Modo.VENTA) {
+                    val hook = synchronized(candadoAlAbrir) {
+                        ventaLeidaDelDisco = guardada
+                        alLeerVenta.also { alLeerVenta = null }
+                    }
+                    hook?.invoke(guardada)
+                }
                 flujo.update { actual -> ListaLecturas.unir(guardada, actual) }
                 // Desde aquí cada cambio se guarda; lo que ya está en disco no se vuelve a escribir.
                 var escrita: ListaLecturas? = guardada.takeIf { flujo.value === it }
