@@ -26,7 +26,10 @@ que hoy pasa por el lector de la caja.
 > principal de antes que prueba quién es con la firma de esa llave, y nunca después de haber hablado cifrado con ella. El
 > alta ya solo va cifrada. Fuera de la tienda sale solo para actualizarse, a GitHub, por HTTPS y cuando el dueño toca
 > «Buscar versión nueva» (`actualizar/ClienteGithub.kt`). **Sus permisos** (`app/src/main/AndroidManifest.xml`): la
-> cámara, la vibración, Internet (para la caja), la huella (para entrar) e instalar su propia actualización; nada más.
+> cámara, la vibración, Internet (para la caja), el estado de la red (para detectar cambios de Wi-Fi), la huella (para
+> entrar) e instalar su propia actualización; nada más. En `Siguiente` ([cambios](CAMBIOS.md#siguiente-sin-número-todavía),
+> #49 y #50) se suman el acuerdo de versiones, lotes para tickets y conteos grandes, solo efectivo en piloto, reintentos ante
+> fallas pasajeras del Keystore, vigilancia de red y deltas parciales de existencias.
 
 ## Desarrollo
 

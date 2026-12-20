@@ -25,6 +25,39 @@ Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más
     celular no habla por nadie.
   - La primera conexión cifrada espera hasta 15 segundos el saludo, porque la caja principal tarda más en la primera. El
     registro anota cuánto tardaron la primera y la segunda.
+- **Acuerdo de versiones con la caja principal** (ola 3, 3E «antes», #49; A5-05).
+  - Cada petición manda `X-App-Protocolo` y `X-App-Version`. Ajustes › La conexión enseña la versión del POS.
+  - Si la caja principal es anterior y no trae un protocolo compatible, la app muestra un aviso no bloqueante para
+    actualizarla. Si el servicio contesta `426` (`actualiza-app`), pide actualizar la app.
+- **Tickets y conteos grandes en lotes** (ola 3, 3E «antes», #49; A5-04).
+  - Si un POS anterior rechaza un ticket de más de 200 renglones (`demasiados`), la app lo manda en partes de hasta 200 con
+    Id determinista por lote.
+  - Un conteo de más de 500 renglones se parte en lotes dejando juntas las presentaciones de un mismo producto y usando Ids
+    deterministas, para que un reintento no duplique listas.
+- **Pausa sin repetir el código a la vista** (ola 3, 3E «antes», #49; A5-O02).
+  - Al pausar el escáner, el analizador conserva lo que ya leyó (`confirmador.pausar()`) para no volver a contar un código
+    que sigue frente a la cámara al reanudar.
+- **Solo efectivo en la tienda piloto** (ola 3, 3E «después», #50; A5-06).
+  - Con `pilotoEleventa` desde `/api/estado`, «Cobrar» deja fijo efectivo y oculta tarjeta y transferencia («Solo efectivo
+    en esta tienda.»).
+- **Reintentos ante fallas pasajeras del Android Keystore** (ola 3, 3E «después», #50; A5-07).
+  - Si el Keystore falla de forma temporal (`FallaPasajeraKeystore`), la app reintenta antes de rendirse y nunca regenera la
+    llave ni borra el alta o los datos cifrados válidos del disco.
+- **Hora y refresco de la copia de precios** (ola 3, 3E «después», #50; A5-09).
+  - La pantalla principal y el verificador rápido muestran de cuándo es la copia y la refrescan al abrir o volver al frente.
+- **Vigilancia de cambios de red** (ola 3, 3E «después», #50; A5-10).
+  - La app observa cambios de red (`ConnectivityManager.NetworkCallback`), limpia conexiones obsoletas y despierta el latido
+    enseguida. Para esto vuelve a pedir el permiso `ACCESS_NETWORK_STATE`, aceptado por `VerificarPermisos`.
+- **Deltas parciales de existencias** (ola 3, 3E «después», #50; A5-11).
+  - Cuando solo cambian existencias, se guardan aparte en `existencias.json` (se compacta con la copia base al pasar de 500
+    entradas) sin reconstruir los índices del catálogo en memoria.
+- **Pruebas de contrato y ajustes de conexión** (ola 3, 3E «después», #50; A5-12, A5-O05).
+  - Se suman pruebas de contrato deterministas sin POS (`ContratoSinPosTest`) y más casos en `ContraElPosTest`.
+  - La espera de saludo se ajusta a 5 s; el diagnóstico de red distingue si el celular cambió de Wi-Fi durante el latido o si
+    Papelería POS no contestó en esa IP; y se mejoran las etiquetas por caja/dirección y los nombres sugeridos sin colisiones.
+- **Cierre de ticket y enlace al abrir lista** (ola 3, 3E «después», #50; R1/R2).
+  - Al cerrar un ticket en disco no se restan renglones antes de confirmar, y al abrir una lista guardada el ticket se enlaza
+    de forma síncrona.
 
 ## 0.5.12 (sin publicar)
 
