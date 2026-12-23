@@ -2,7 +2,7 @@
 
 Qué trae cada versión de la app ([versiones](docs/plan.md#versiones)). La más nueva va arriba.
 
-## Siguiente (sin número todavía)
+## 0.5.13
 
 - **La conexión con la caja principal va cifrada** (auditoría 2, A6-12; necesita el POS con la red cifrada).
   - El celular habla con la caja principal por la red cifrada (en su misma IP, puerto 5082) y solo acepta la llave de la
